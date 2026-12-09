@@ -4,6 +4,8 @@ import type { Bookmark, Chapter } from '@panel/shared';
 import {
   chapterLabel,
   formatBytes,
+  formatClockTime,
+  formatDuration,
   sourceLabel,
 } from '../utils/format';
 import { cacheTagPrefix } from '../utils/sha256';
@@ -494,6 +496,13 @@ const [panelQuery, setPanelQuery] = useState('');
   const optimizeMutation = useOptimizeCovers();
   const optimizeStatusQuery = useOptimizeCoversStatus();
   const optimizing = optimizeStatusQuery.data?.state === 'running';
+  /** Server-derived countdown for the running job, plus the wall-clock finish it implies. */
+  const optimizeEtaMs = optimizeStatusQuery.data?.etaMs ?? null;
+  const optimizeEtaLabel = formatDuration(optimizeEtaMs);
+  const optimizeFinishLabel =
+    optimizeEtaMs === null
+      ? null
+      : formatClockTime(new Date(Date.now() + optimizeEtaMs).toISOString());
   /** Net bytes saved by the last (or current) run while it is running; null when idle. */
   const [pendingOptimize, setPendingOptimize] = useState(false);
   /* When the job transitions running → done, refresh the same queries the
@@ -1083,7 +1092,9 @@ const [panelQuery, setPanelQuery] = useState('');
                 </span>
                 <span className="cache-settings__action-meta">
                   {optimizing && optimizeStatusQuery.data
-                    ? `Processing ${optimizeStatusQuery.data.processed.toLocaleString()} / ${optimizeStatusQuery.data.total.toLocaleString()}…`
+                    ? `Processing ${optimizeStatusQuery.data.processed.toLocaleString()} / ${optimizeStatusQuery.data.total.toLocaleString()}${
+                        optimizeEtaLabel ? ` · ~${optimizeEtaLabel} left` : '…'
+                      }`
                     : `${cover.entryCount.toLocaleString()} files · ${formatBytes(cover.totalBytes)}`}
                 </span>
               </button>
@@ -1091,7 +1102,11 @@ const [panelQuery, setPanelQuery] = useState('');
             {optimizeStatusQuery.data && optimizeStatusQuery.data.state !== 'idle' ? (
               <p className="cache-settings__limit-meta" aria-live="polite">
                 {optimizeStatusQuery.data.state === 'running'
-                  ? `Optimizing… ${optimizeStatusQuery.data.processed.toLocaleString()} of ${optimizeStatusQuery.data.total.toLocaleString()} covers done (${optimizeStatusQuery.data.converted.toLocaleString()} converted so far).`
+                  ? `Optimizing… ${optimizeStatusQuery.data.processed.toLocaleString()} of ${optimizeStatusQuery.data.total.toLocaleString()} covers done (${optimizeStatusQuery.data.converted.toLocaleString()} converted so far).${
+                      optimizeEtaLabel
+                        ? ` About ${optimizeEtaLabel} left${optimizeFinishLabel ? ` — finishes ~${optimizeFinishLabel}` : ''}.`
+                        : ''
+                    }`
                   : optimizeStatusQuery.data.state === 'done'
                     ? `Done: ${optimizeStatusQuery.data.converted.toLocaleString()} converted, ${(
                         optimizeStatusQuery.data.skippedOptimal +

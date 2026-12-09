@@ -53,6 +53,38 @@ export function formatBytes(bytes: number): string {
   return `${amount.toFixed(value === 0 ? 0 : 1)} ${unit}`;
 }
 
+/**
+ * Coarse countdown label ("45s", "4m 30s", "1h 05m"); null for a missing or
+ * non-finite value. Rounded so an estimate refreshed every poll (or faster)
+ * doesn't flicker between adjacent seconds. Quantized to 5s under a minute,
+ * 10s under an hour, and whole minutes above it.
+ */
+export function formatDuration(ms: number | null | undefined): string | null {
+  if (ms === null || ms === undefined || !Number.isFinite(ms) || ms < 0) return null;
+  const totalSeconds = Math.max(0, Math.round(ms / 1000));
+  if (totalSeconds < 60) {
+    const rounded = Math.round(totalSeconds / 5) * 5;
+    return rounded >= 60 ? '1m' : `${rounded}s`;
+  }
+  const totalMinutes = Math.floor(totalSeconds / 60);
+  if (totalMinutes < 60) {
+    const seconds = Math.round((totalSeconds % 60) / 10) * 10;
+    const minutes = seconds === 60 ? totalMinutes + 1 : totalMinutes;
+    if (minutes >= 60) return '1h 00m';
+    return seconds === 0 || seconds === 60 ? `${minutes}m` : `${minutes}m ${seconds}s`;
+  }
+  const hours = Math.floor(totalMinutes / 60);
+  return `${hours}h ${String(totalMinutes % 60).padStart(2, '0')}m`;
+}
+
+/** Local wall-clock label ("14:32") for an ISO timestamp; null-safe. */
+export function formatClockTime(iso: string | null | undefined): string | null {
+  if (!iso) return null;
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return null;
+  return date.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+}
+
 /** Human-readable source label for the global-id prefix ("mk" → "MangaKatana"). */
 const SOURCE_LABELS: Record<string, string> = {
   mk: 'MangaKatana',

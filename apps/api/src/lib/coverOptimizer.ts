@@ -31,6 +31,7 @@ class CoverOptimizer {
     state: 'idle',
     startedAt: null,
     finishedAt: null,
+    etaMs: null,
     total: 0,
     processed: 0,
     converted: 0,
@@ -50,7 +51,25 @@ class CoverOptimizer {
 
   /** Snapshot of the current (or last) run. */
   getStatus(): OptimizeCoversStatus {
-    return { ...this.job };
+    return { ...this.job, etaMs: this.computeEtaMs() };
+  }
+
+  /**
+   * Linear projection from the run's own clock: elapsed / processed gives the
+   * average per-file cost, multiplied by the files left. Kept out of `job` so
+   * every poll reflects the latest progress instead of a stale sample. Null
+   * until a handful of files are done — the first few timings are noise.
+   */
+  private computeEtaMs(): number | null {
+    const { state, startedAt, processed, total } = this.job;
+    if (state !== 'running' || startedAt === null) return null;
+    const remaining = total - processed;
+    // `processed < 20` hides the estimate during warm-up; `remaining <= 0`
+    // covers the last file still in flight.
+    if (processed < 20 || remaining <= 0) return null;
+    const elapsedMs = Date.now() - Date.parse(startedAt);
+    if (!Number.isFinite(elapsedMs) || elapsedMs <= 0) return null;
+    return Math.max(0, Math.round((elapsedMs / processed) * remaining));
   }
 
   isRunning(): boolean {
@@ -69,6 +88,7 @@ class CoverOptimizer {
       state: 'running',
       startedAt: new Date().toISOString(),
       finishedAt: null,
+      etaMs: null,
       total: 0,
       processed: 0,
       converted: 0,

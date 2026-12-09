@@ -408,6 +408,12 @@ export interface OptimizeCoversStatus {
   startedAt: string | null;
   /** ISO timestamp the last run finished (done or error), or null. */
   finishedAt: string | null;
+  /**
+   * Estimated milliseconds left in the current run, derived server-side from
+   * elapsed time and progress; null unless a run is active and enough files
+   * have been processed to give a stable rate.
+   */
+  etaMs: number | null;
   /** Cover files scheduled for the current/last run. */
   total: number;
   /** Files fully processed so far (converted or skipped). */
