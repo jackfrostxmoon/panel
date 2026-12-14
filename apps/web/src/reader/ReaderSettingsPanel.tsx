@@ -585,49 +585,49 @@ export function ReaderSettingsPanel({
                   : 'Merge two adjacent pages so they show side by side as one spread. Page turns step over both pages. Applies to this chapter only.'
             }
             disabled={!mergeAvailable}
+            action={
+              <button
+                type="button"
+                className="reader-settings__swap"
+                title="Swap page order"
+                aria-label="Swap page order"
+                disabled={!mergeAvailable || pageCount < 2}
+                onClick={() => {
+                  setPairFirst(pairSecond);
+                  setPairSecond(pairFirst);
+                }}
+              >
+                ⇅
+              </button>
+            }
           >
             <div className="reader-settings__size-row">
-              <div className="reader-settings__pair-fields">
-                <NumberField
-                  label="First page"
-                  value={pairFirst}
-                  min={1}
-                  max={Math.max(pageCount, 1)}
-                  step={1}
-                  unit="page"
-                  disabled={!mergeAvailable || pageCount < 2}
-                  onChange={(value) => {
-                    if (value === null) return;
-                    setPairFirst(Math.min(Math.max(value, 1), Math.max(pageCount, 1)));
-                  }}
-                />
-                <button
-                  type="button"
-                  className="reader-settings__swap"
-                  title="Swap page order"
-                  aria-label="Swap page order"
-                  disabled={!mergeAvailable || pageCount < 2}
-                  onClick={() => {
-                    setPairFirst(pairSecond);
-                    setPairSecond(pairFirst);
-                  }}
-                >
-                  ⇅
-                </button>
-                <NumberField
-                  label="Second page"
-                  value={pairSecond}
-                  min={1}
-                  max={Math.max(pageCount, 1)}
-                  step={1}
-                  unit="page"
-                  disabled={!mergeAvailable || pageCount < 2}
-                  onChange={(value) => {
-                    if (value === null) return;
-                    setPairSecond(Math.min(Math.max(value, 1), Math.max(pageCount, 1)));
-                  }}
-                />
-              </div>
+              <NumberField
+                label="First page"
+                value={pairFirst}
+                min={1}
+                max={Math.max(pageCount, 1)}
+                step={1}
+                unit="page"
+                disabled={!mergeAvailable || pageCount < 2}
+                onChange={(value) => {
+                  if (value === null) return;
+                  setPairFirst(Math.min(Math.max(value, 1), Math.max(pageCount, 1)));
+                }}
+              />
+              <NumberField
+                label="Second page"
+                value={pairSecond}
+                min={1}
+                max={Math.max(pageCount, 1)}
+                step={1}
+                unit="page"
+                disabled={!mergeAvailable || pageCount < 2}
+                onChange={(value) => {
+                  if (value === null) return;
+                  setPairSecond(Math.min(Math.max(value, 1), Math.max(pageCount, 1)));
+                }}
+              />
               <p className="reader-settings__sub-hint">
                 Enter the two adjacent pages in the order they should read — e.g.
                 First 2, Second 1 shows page 2 before page 1.
@@ -1531,12 +1531,15 @@ function RangeField({
   title,
   hint,
   disabled,
+  action,
   children,
 }: {
   id: string;
   title: string;
   hint: string;
   disabled?: boolean;
+  /** Optional trailing control in the title row (e.g. swap order). */
+  action?: ReactNode;
   children: ReactNode;
 }) {
   const control =
@@ -1550,6 +1553,7 @@ function RangeField({
         <span id={id} className="reader-settings__group-title">
           {title}
         </span>
+        {action}
       </div>
       <p className="reader-settings__group-hint">{hint}</p>
       {control}

@@ -1210,24 +1210,19 @@
   gap: var(--space-3);
 }
 
-/* The two manual merge page pickers with the swap control between them. */
-.reader-settings__pair-fields {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-}
-
+/* Swap-order icon in a group title row (e.g. Merge pages). Ghost until
+   hover/focus so it reads as a quiet utility, not another field. */
 .reader-settings__swap {
   align-self: center;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 30px;
-  height: 30px;
-  margin: calc(-1 * var(--space-1)) 0;
-  border-radius: var(--radius-full);
-  border: 1px solid var(--border-strong);
-  background: var(--surface-2);
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
   color: var(--text-dim);
   font-size: var(--font-size-md);
   line-height: 1;
@@ -1254,9 +1249,12 @@
 }
 
 .reader-settings--light .reader-settings__swap {
-  background: #fff;
-  border-color: rgba(0, 0, 0, 0.14);
   color: #6b7180;
+}
+
+.reader-settings--light .reader-settings__swap:hover:not(:disabled) {
+  background: rgba(0, 0, 0, 0.06);
+  color: #1c1e24;
 }
 
 /* Manual page merges: this chapter's pair list under the pickers. */
