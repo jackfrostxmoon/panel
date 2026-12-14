@@ -1210,6 +1210,55 @@
   gap: var(--space-3);
 }
 
+/* The two manual merge page pickers with the swap control between them. */
+.reader-settings__pair-fields {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.reader-settings__swap {
+  align-self: center;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  margin: calc(-1 * var(--space-1)) 0;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--border-strong);
+  background: var(--surface-2);
+  color: var(--text-dim);
+  font-size: var(--font-size-md);
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    background var(--duration-fast),
+    color var(--duration-fast),
+    opacity var(--duration-fast);
+}
+
+.reader-settings__swap:hover:not(:disabled) {
+  background: var(--surface-3);
+  color: var(--text);
+}
+
+.reader-settings__swap:focus-visible {
+  outline: none;
+  box-shadow: var(--shadow-focus);
+}
+
+.reader-settings__swap:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.reader-settings--light .reader-settings__swap {
+  background: #fff;
+  border-color: rgba(0, 0, 0, 0.14);
+  color: #6b7180;
+}
+
 /* Manual page merges: this chapter's pair list under the pickers. */
 .reader-settings__pair-list {
   list-style: none;
