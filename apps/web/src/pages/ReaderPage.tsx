@@ -7,11 +7,11 @@ import {
   type CSSProperties,
   type ReactNode,
 } from 'react';
-import type { PanelPage, SaveProgressInput } from '@panel/shared';
+import type { Chapter, PanelPage, SaveProgressInput } from '@panel/shared';
 import { parseGlobalId, splitNativeChapterId, toGlobalId } from '@panel/shared';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { queryKeys, useCacheSettings, useChapterPages, useChapters, useProgress, useSaveProgress, usePrefetchChapterPages } from '../api/hooks';
+import { queryKeys, useCacheSettings, useChapterPages, useChapters, useProgress, useRefreshChapters, useSaveProgress, usePrefetchChapterPages } from '../api/hooks';
 import { api } from '../api/client';
 import { isIncognito } from '../utils/incognito';
 import { saveLocalProgress } from '../utils/incognitoProgress';
@@ -126,9 +126,12 @@ export function ReaderPage() {
   const chapterPages = useChapterPages(chapterId, { mkServer: storedSettings.mkImageServer === 'default' ? undefined : storedSettings.mkImageServer });
   const showPagesLoading = useDelayedLoading(chapterPages.isLoading);
   const prefetchChapterPages = usePrefetchChapterPages();
+  const refreshChapters = useRefreshChapters();
   const queryClient = useQueryClient();
   /** Next-chapter id whose JSON prefetch is (or was) in flight — cancelled on close/hop. */
   const prefetchedNextRef = useRef<string | null>(null);
+  /** In-flight live chapter-list refresh triggered at a chapter boundary. */
+  const freshChaptersRef = useRef<Promise<Chapter[]> | null>(null);
   /**
    * Abort abandoned chapter work on close/hop. Hops reuse this component
    * (only `chapterId` changes), so the cleanup runs for the OLD chapter:
@@ -635,8 +638,28 @@ export function ReaderPage() {
       its last page. In vertical/gallery the exact page the user left off on is
       restored when they return. */
   const navigateToChapter = useCallback(
-    (dir: 'next' | 'prev') => {
-      const id = dir === 'next' ? nextChapterId : prevChapterId;
+    async (dir: 'next' | 'prev') => {
+      let id = dir === 'next' ? nextChapterId : prevChapterId;
+      if (!id && panelId) {
+        // Both the persisted pages payload and the chapter-list query can be
+        // stale-while-revalidate snapshots taken when this chapter was the
+        // latest. Confirm against a live source chapter list before telling
+        // the user they are at the end, then hop straight to the new neighbour.
+        try {
+          let pending = freshChaptersRef.current;
+          if (!pending) {
+            pending = refreshChapters(panelId).finally(() => {
+              if (freshChaptersRef.current === pending) freshChaptersRef.current = null;
+            });
+            freshChaptersRef.current = pending;
+          }
+          const fresh = await pending;
+          const adjacent = deriveAdjacentChapterIds(fresh, chapterId);
+          id = dir === 'next' ? adjacent.nextChapterId : adjacent.prevChapterId;
+        } catch {
+          // Offline / source unavailable — fall through to the boundary toast.
+        }
+      }
       if (!id) {
         toast(
           dir === 'next' ? 'This is the latest chapter.' : 'This is the first chapter.',
@@ -650,7 +673,16 @@ export function ReaderPage() {
         hardHopToChapter(id);
       }
     },
-    [nextChapterId, prevChapterId, hardHopToChapter, toast, settings.mode],
+    [
+      nextChapterId,
+      prevChapterId,
+      hardHopToChapter,
+      toast,
+      settings.mode,
+      panelId,
+      chapterId,
+      refreshChapters,
+    ],
   );
 
   const handleIntent = useCallback(
@@ -688,14 +720,16 @@ export function ReaderPage() {
         return;
       }
       // At the chapter boundary → hop to the adjacent chapter.
-      navigateToChapter(intent === 'forward' ? 'next' : 'prev');
+      void navigateToChapter(intent === 'forward' ? 'next' : 'prev');
     },
     [page, pageCount, goToPage, navigateToChapter, settings.mode, settings.doublePage, settings.direction, manualStarts, spreadStartPage],
   );
 
   /* Jump straight to the adjacent chapter (tap zones on the page / vertical & gallery arrows). */
   const goToChapter = useCallback(
-    (dir: 'next' | 'prev') => navigateToChapter(dir),
+    (dir: 'next' | 'prev') => {
+      void navigateToChapter(dir);
+    },
     [navigateToChapter],
   );
 
@@ -1440,14 +1474,13 @@ export function ReaderPage() {
    */
   useEffect(() => {
     if (settings.dataSaver) return;
-    const nextId = chapterPages.data?.nextChapterId;
-    if (!nextId) return;
+    if (!nextChapterId) return;
     const timer = window.setTimeout(() => {
-      prefetchedNextRef.current = nextId;
-      prefetchChapterPages(nextId);
+      prefetchedNextRef.current = nextChapterId;
+      prefetchChapterPages(nextChapterId);
     }, 2_000);
     return () => window.clearTimeout(timer);
-  }, [chapterPages.data?.nextChapterId, settings.dataSaver, prefetchChapterPages]);
+  }, [nextChapterId, settings.dataSaver, prefetchChapterPages]);
 
   /* ---- render ---------------------------------------------------------- */
 

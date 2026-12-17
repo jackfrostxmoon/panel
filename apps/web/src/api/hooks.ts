@@ -517,6 +517,23 @@ export function useChapters(id: string, opts?: QueryOpts<Chapter[]>) {
   });
 }
 
+/**
+ * Fetch the panel's live chapter list (bypassing the server's cached-rows
+ * fast path) and update the TanStack cache, so the reader's chapter hop can
+ * see chapters added after the cached list was fetched.
+ */
+export function useRefreshChapters() {
+  const queryClient = useQueryClient();
+  return useCallback(
+    async (id: string): Promise<Chapter[]> => {
+      const fresh = await api.getChapters(id, { fresh: true });
+      queryClient.setQueryData(queryKeys.chapters(id), fresh);
+      return fresh;
+    },
+    [queryClient],
+  );
+}
+
 export function useChapterPages(id: string, opts?: QueryOpts<ChapterPages> & { mkServer?: string }) {
   const mkServer = opts?.mkServer;
   return useQuery<ChapterPages, ApiClientError>({

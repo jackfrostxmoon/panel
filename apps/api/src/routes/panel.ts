@@ -160,13 +160,16 @@ export function panelRoutes(panelService: PanelService, registry: SourceRegistry
     return c.json(ok(await panelService.getPanel(id)));
   });
 
-  // GET /api/panel/:id/chapters
+  // GET /api/panel/:id/chapters(?fresh=1)
   app.get('/:id/chapters', async (c) => {
     const id = c.req.param('id');
     if (!isGlobalId(id)) {
       throw new AppError(ErrorCodes.VALIDATION_ERROR, 'Malformed panel id.', { id });
     }
-    return c.json(ok(await panelService.getChapters(id)));
+    const freshParam = c.req.query('fresh');
+    const opts =
+      freshParam === '1' || freshParam === 'true' ? { fresh: true } : undefined;
+    return c.json(ok(await panelService.getChapters(id, opts)));
   });
 
   return app;

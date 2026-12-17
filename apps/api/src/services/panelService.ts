@@ -636,7 +636,8 @@ export class PanelService {
       .catch(() => {});
   }
 
-  getChapters(globalId: string): Promise<Chapter[]> {
+  getChapters(globalId: string, opts?: { fresh?: boolean }): Promise<Chapter[]> {
+    if (opts?.fresh) return this.getFreshChapters(globalId);
     return this.cached(`chapters:${globalId}`, this.cacheConfig.chaptersMs, async () => {
       const { source, nativeId } = this.registry.forGlobalId(globalId);
       // Fast path: serve cached chapter rows immediately, refresh live behind.
@@ -667,46 +668,67 @@ export class PanelService {
       // Persist in background in ONE transaction so detail loads stay fast
       // even while cache clears run — writes do not block the response.
       if (panelRow) {
-        void this.panelCache
-          .upsertChapters(
-            panelRow.id,
-            chapters.map((c) => {
-              // The chapters table is unique on (source, source_id) — the id
-              // must be the CHAPTER's native id ("slug~token"), not the panel's.
-              // Using the panel id collapsed every chapter onto one row.
-              const parsed = parseGlobalId(c.id);
-              return {
-                source: c.source,
-                sourceId: parsed?.nativeId ?? nativeId,
-                globalId: c.id,
-                title: c.title,
-                chapterNumber: c.chapterNumber,
-                sourceUrl: c.sourceUrl,
-                publishedAt: c.publishedAt ? new Date(c.publishedAt) : null,
-              };
-            }),
-          )
-          .catch(() => {});
+        void this.persistChapterList(panelRow.id, nativeId, chapters);
       }
       return chapters;
     });
   }
 
-  /** Live revalidation for the chapters fast path — never awaited by requests. */
-  private async refreshChapters(globalId: string): Promise<void> {
+  /**
+   * Live chapter-list fetch for callers that must not be fooled by the
+   * stale-while-revalidate snapshot (the reader's chapter-boundary hop).
+   * Bypasses both the in-memory cache and the persisted-row fast path,
+   * falls back to the stored rows when the source is unreachable, and
+   * refreshes the cache + DB so later normal reads see the new chapters.
+   */
+  private async getFreshChapters(globalId: string): Promise<Chapter[]> {
     const { source, nativeId } = this.registry.forGlobalId(globalId);
-    const chapters = await source.getChapters(nativeId);
-    this.cache.set(`chapters:${globalId}`, chapters, this.ttlFor(this.cacheConfig.chaptersMs), PanelService.sizeOf(chapters));
-    const panelRow = await this.panelCache.findPanelByGlobalId(globalId).catch(() => undefined);
-    if (!panelRow) return;
+    const stored = await this.panelCache.findChaptersByPanel(globalId).catch(() => undefined);
+    const chapters = await this.withOfflineFallback(
+      async () => {
+        if (!stored || stored.rows.length === 0) return undefined;
+        return toApiChapters(stored.rows);
+      },
+      () => source.getChapters(nativeId),
+      (cause) =>
+        new AppError(
+          ErrorCodes.SOURCE_UNAVAILABLE,
+          `Could not reach source "${source.name}" to fetch the chapter list.`,
+          { cause: cause instanceof Error ? cause.message : String(cause) },
+        ),
+    );
+    this.cache.set(
+      `chapters:${globalId}`,
+      chapters,
+      this.ttlFor(this.cacheConfig.chaptersMs),
+      PanelService.sizeOf(chapters),
+    );
+    const panelRow =
+      stored?.panelRow ??
+      (await this.panelCache.findPanelByGlobalId(globalId).catch(() => undefined));
+    if (panelRow) {
+      await this.persistChapterList(panelRow.id, nativeId, chapters);
+    }
+    return chapters;
+  }
+
+  /** Upsert a chapter list's rows in one transaction (best-effort). */
+  private async persistChapterList(
+    panelRowId: string,
+    panelNativeId: string,
+    chapters: readonly Chapter[],
+  ): Promise<void> {
     await this.panelCache
       .upsertChapters(
-        panelRow.id,
+        panelRowId,
         chapters.map((c) => {
+          // The chapters table is unique on (source, source_id) — the id
+          // must be the CHAPTER's native id ("slug~token"), not the panel's.
+          // Using the panel id collapsed every chapter onto one row.
           const parsed = parseGlobalId(c.id);
           return {
             source: c.source,
-            sourceId: parsed?.nativeId ?? nativeId,
+            sourceId: parsed?.nativeId ?? panelNativeId,
             globalId: c.id,
             title: c.title,
             chapterNumber: c.chapterNumber,
@@ -716,6 +738,16 @@ export class PanelService {
         }),
       )
       .catch(() => {});
+  }
+
+  /** Live revalidation for the chapters fast path — never awaited by requests. */
+  private async refreshChapters(globalId: string): Promise<void> {
+    const { source, nativeId } = this.registry.forGlobalId(globalId);
+    const chapters = await source.getChapters(nativeId);
+    this.cache.set(`chapters:${globalId}`, chapters, this.ttlFor(this.cacheConfig.chaptersMs), PanelService.sizeOf(chapters));
+    const panelRow = await this.panelCache.findPanelByGlobalId(globalId).catch(() => undefined);
+    if (!panelRow) return;
+    await this.persistChapterList(panelRow.id, nativeId, chapters);
   }
 
   getChapterPages(globalChapterId: string, opts?: { serverPreference?: string }): Promise<ChapterPages> {

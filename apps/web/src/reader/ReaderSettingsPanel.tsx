@@ -1006,14 +1006,14 @@ export function ReaderSettingsPanel({
           <SettingGroup
             id="rs-direction"
             title="Page direction"
-            hint="Which way pages turn; panel is traditionally read right to left."
+            hint="Which way pages turn and which side advances; defaults to left to right."
             disabled={settings.mode === 'gallery'}
           >
             <Segmented<ReadingDirection>
               labelledBy="rs-direction"
               options={[
-                { value: 'rtl', label: 'Right → left', icon: <IconRtl /> },
                 { value: 'ltr', label: 'Left → right', icon: <IconLtr /> },
+                { value: 'rtl', label: 'Right → left', icon: <IconRtl /> },
               ]}
               value={settings.direction}
               onChange={(direction) => onUpdate({ direction })}

@@ -379,7 +379,10 @@ export const api = {
    */
   getGenreList: (source: string) =>
     request<GenreCatalog>(`/api/panel/genres?source=${encodeURIComponent(source)}`),
-  getChapters: (id: string) => request<Chapter[]>(`/api/panel/${encodeURIComponent(id)}/chapters`),
+  getChapters: (id: string, opts?: { fresh?: boolean }) =>
+    request<Chapter[]>(
+      `/api/panel/${encodeURIComponent(id)}/chapters${opts?.fresh ? '?fresh=1' : ''}`,
+    ),
   getChapter: (id: string) => request<Chapter>(`/api/chapter/${encodeURIComponent(id)}`),
   getChapterPages: (id: string, signal?: AbortSignal, mkServer?: string) => {
     const params = new URLSearchParams();

@@ -273,7 +273,7 @@ export class PrefetchWorker {
     let cachedPages = 0;
     let failedPages = 0;
     /** Successful upstream fetches (excludes pages skipped as cached). */
-    let fetched = 0;
+    let _fetched = 0;
     const failed: number[] = [];
     let lastPersist = 0;
 
@@ -427,7 +427,7 @@ export class PrefetchWorker {
               `${chapterTag}#p${target.pageIdx}`,
             );
             cachedPages += 1;
-            fetched += 1;
+            _fetched += 1;
           } catch (error) {
             failedPages += 1;
             failed.push(target.pageIdx);
@@ -544,7 +544,7 @@ export class PrefetchWorker {
     // work". Pushes the remaining pending chapters forward by
     // `intervalMs`. Zero delayed means this was the batch's last pending
     // chapter, so no wait is inserted after the final chapter.
-    // NOTE: `fetched`/`failedPages` below are only assigned on the success
+    // NOTE: `_fetched`/`failedPages` below are only assigned on the success
     // path — a job-level `fail()` leaves them at 0/0 with `total` still 0,
     // and that correctly still paces (the source may be struggling, so
     // back off).
