@@ -15,6 +15,8 @@ import type { PanelStatus } from '@panel/shared';
  *
  * Native panel id: slug (e.g., "lost-seven")
  * Native chapter id: "<slug>~<chapter_num>" (e.g., "lost-seven~1", "lost-seven~2.5")
+ *   Decimal tokens are canonicalized to dot form; legacy dash ids ("~2-5")
+ *   are accepted on input and normalized to "~2.5".
  *
  * Image CDNs: cloud-7.r2d2storage.com, i1.r2d2storage.com, *.r2d2storage.com
  *
@@ -138,20 +140,30 @@ export function panelNativeIdFromUrl(url: string): string | null {
 }
 
 /**
+ * Canonical HD chapter token: decimal separators are always dots ("8.1").
+ * Older paths produced Madara-style dash tokens ("8-1"), and the site's
+ * links/sitemaps can mix the two; normalizing keeps chapter ids stable
+ * across the chapter list, reader navigation, progress and bookmarks.
+ */
+export function canonicalChapterToken(token: string): string {
+  return token.replace(/-/g, '.');
+}
+
+/**
  * { panelId: "lost-seven", token: "1" } from chapter URL:
  *   "https://hiperdex.com/manga/lost-seven/1"
  *   "https://hiperdex.com/manga/lost-seven/2.5"
- *   "https://hiperdex.com/manga/goblin-wa-mou-juubun-ni-tsuyoi/32-5"
+ *   "https://hiperdex.com/manga/goblin-wa-mou-juubun-ni-tsuyoi/32.5"
  */
 export function readerRefFromUrl(url: string): { panelId: string; token: string } | null {
   const match = /\/manga\/([^/?#]+)\/(\d+(?:[.-]\d+)*)\/?$/i.exec(url);
   if (!match?.[1] || !match[2]) return null;
-  return { panelId: match[1], token: match[2] };
+  return { panelId: match[1], token: canonicalChapterToken(match[2]) };
 }
 
-/** "1" → 1, "2.5" → 2.5, "32-5" → 32.5 (Madara-style "-x" suffix = decimal), anything else → null */
+/** "1" → 1, "2.5" → 2.5, legacy "32-5" → 32.5, anything else → null */
 export function chapterNumberFromToken(token: string): number | null {
-  const normalized = token.includes('-') ? token.replace(/-/g, '.') : token;
+  const normalized = canonicalChapterToken(token);
   const num = Number(normalized);
   return Number.isFinite(num) ? num : null;
 }
@@ -241,8 +253,11 @@ export function parseChapterSitemaps(
   baseUrl: string,
   panelSlug: string
 ): RawChapterItem[] {
-  const chapters: RawChapterItem[] = [];
+  // Dedupe by canonical native id — sitemaps can list the same decimal
+  // chapter under both "8-1" and "8.1" URLs.
+  const byNativeId = new Map<string, RawChapterItem>();
   const prefix = `/manga/${panelSlug}/`;
+  const canonicalBase = baseUrl.replace(/\/+$/, '');
 
   for (const xml of xmls) {
     const entries = parseSitemap(xml);
@@ -260,20 +275,21 @@ export function parseChapterSitemaps(
       const ref = readerRefFromUrl(entry.loc);
       if (!ref || ref.panelId !== panelSlug) continue;
 
+      const nativeId = `${ref.panelId}~${ref.token}`;
       const chapterNum = chapterNumberFromToken(ref.token);
-      chapters.push({
-        nativeId: `${ref.panelId}~${ref.token}`,
+      byNativeId.set(nativeId, {
+        nativeId,
         panelNativeId: ref.panelId,
         chapterToken: ref.token,
-        // Display decimals as "27.2" — the "-2" form is only URL encoding.
-        title: `Chapter ${ref.token.replace(/-/g, '.')}`,
+        title: `Chapter ${ref.token}`,
         chapterNumber: chapterNum,
-        sourceUrl: entry.loc,
+        sourceUrl: `${canonicalBase}/manga/${encodeURIComponent(ref.panelId)}/${encodeURIComponent(ref.token)}/`,
         publishedAt: parseIsoToIso(entry.lastmod ?? null),
       });
     }
   }
 
+  const chapters = [...byNativeId.values()];
   // Sort ascending by chapter number
   chapters.sort((a, b) => (a.chapterNumber ?? Infinity) - (b.chapterNumber ?? Infinity));
   return chapters;
@@ -761,9 +777,9 @@ export function parseSeriesDetailsApi(body: string): RawSeriesDetails | null {
   }
 }
 
-/** Inverse of chapterNumberFromToken's Madara decimal encoding ("32.5" → "32-5"). */
+/** Canonical chapter token from the numeric chapter value ("32.5" → "32.5"). */
 function chapterTokenFromNumber(num: number): string {
-  return String(num).replace('.', '-');
+  return String(num);
 }
 
 /**

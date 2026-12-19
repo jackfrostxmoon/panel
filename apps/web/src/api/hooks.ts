@@ -684,6 +684,7 @@ export function useLatestProgressForPanel(panelId: string, opts?: QueryOpts<Read
         : api.getLatestProgressByPanel(panelId),
     enabled: panelId.length > 0,
     staleTime: 30_000,
+    refetchOnMount: 'always',
     ...opts,
   });
 }
@@ -702,6 +703,7 @@ export function useProgressForPanel(panelId: string, opts?: QueryOpts<ReadingPro
         : api.getProgressForPanel(panelId),
     enabled: panelId.length > 0,
     staleTime: 30_000,
+    refetchOnMount: 'always',
     ...opts,
   });
 }

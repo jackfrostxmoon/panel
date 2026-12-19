@@ -26,6 +26,7 @@ import {
   buildSearchQueryApiUrl,
   buildSeriesChaptersApiUrl,
   buildSeriesIdApiUrl,
+  canonicalChapterToken,
   chapterNumberFromToken,
   SEARCH_PAGE_SIZE,
   HIPERDEX_API_HEADER,
@@ -222,9 +223,10 @@ export class HiperdexSource implements PanelSource {
         nativeChapterId,
       });
     }
-    // e.g. .../manga/lost-seven/1/
+    // e.g. .../manga/lost-seven/1/ — normalize legacy dash decimals
+    // ("2-5") to the site's canonical dot form ("2.5").
     return `${this.baseUrl}/manga/${encodeURIComponent(parts.panelId)}/${encodeURIComponent(
-      parts.chapterToken,
+      canonicalChapterToken(parts.chapterToken),
     )}/`;
   }
 
@@ -337,8 +339,8 @@ export class HiperdexSource implements PanelSource {
       status: 'unknown',
       genres: [],
       summary: null,
-      // Site encodes decimal chapters with dashes in urls ("5-1" = 5.1).
-      latestChapterLabel: `Chapter ${entry.token.replace(/-/g, '.')}`,
+      // Display decimals as dots ("5.1"); tokens are canonicalized by the parser.
+      latestChapterLabel: `Chapter ${canonicalChapterToken(entry.token)}`,
       updatedAt: entry.publishedAt,
     }));
 
@@ -844,7 +846,13 @@ export class HiperdexSource implements PanelSource {
   // missing on decimal chapters) — infer them from the ordered chapter list.
   if (!prevChapterId || !nextChapterId) {
     const siblings = await this.getOrderedChapters(parts.panelId);
-    const idx = siblings.findIndex((c) => c.nativeId === nativeChapterId);
+    const canonicalNativeChapterId = joinNativeChapterId(
+      parts.panelId,
+      canonicalChapterToken(parts.chapterToken),
+    );
+    const idx = siblings.findIndex(
+      (c) => c.nativeId === nativeChapterId || c.nativeId === canonicalNativeChapterId,
+    );
     if (idx !== -1) {
       const prevSibling = idx > 0 ? siblings[idx - 1] : undefined;
       const nextSibling = idx < siblings.length - 1 ? siblings[idx + 1] : undefined;

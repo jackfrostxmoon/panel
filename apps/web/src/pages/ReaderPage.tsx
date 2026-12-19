@@ -576,14 +576,26 @@ export function ReaderPage() {
     const payload = pendingSaveRef.current;
     if (!payload) return;
     pendingSaveRef.current = null;
+    const invalidate = () => {
+      queryClient.invalidateQueries({ queryKey: queryKeys.progress(payload.panelId, payload.chapterId) });
+      queryClient.invalidateQueries({ queryKey: queryKeys.recentProgress() });
+      queryClient.invalidateQueries({ queryKey: queryKeys.progressLatestByPanel(payload.panelId) });
+      queryClient.invalidateQueries({ queryKey: queryKeys.progressByPanel(payload.panelId) });
+      queryClient.invalidateQueries({ queryKey: queryKeys.bookmarks() });
+      queryClient.invalidateQueries({ queryKey: ['bookmark-folders', 'contents'] });
+    };
     // Incognito: the beacon never reaches the network — progress is
     // browser-local, same as the hook-driven saves.
     if (isIncognito()) {
       saveLocalProgress(payload);
+      invalidate();
       return;
     }
-    void api.saveProgressBeacon(payload);
-  }, []);
+    // The beacon path bypasses useSaveProgress.onSuccess, so invalidate the
+    // progress/bookmark caches here too — otherwise returning to the panel
+    // details page can keep showing the previous latest-read chapter.
+    void api.saveProgressBeacon(payload).then(invalidate);
+  }, [queryClient]);
 
   const goToPage = useCallback(
     (target: number, preset?: GlidePreset) => {

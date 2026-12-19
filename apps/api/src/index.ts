@@ -10,6 +10,7 @@ import { writeBackup } from './db/backup.js';
 import { acquireInstanceLock } from './lib/instanceLock.js';
 import { logger } from './lib/logger.js';
 import { migrateImageCacheToFolders } from './lib/imageCacheFolders.js';
+import { repairHiperdexChapterIds } from './db/repairHiperdexChapterIds.js';
 import { loadCacheSettings } from './lib/cacheSettingsFile.js';
 import { applyPerformanceProfile } from './routes/cache-settings.js';
 import { createSourceRegistry } from './sources/registry.js';
@@ -107,6 +108,21 @@ try {
   }
 } catch (error) {
   logger.warn('Image cache organization failed (cache still works flat)', {
+    error: error instanceof Error ? error.message : String(error),
+  });
+}
+
+// One-time, best-effort repair of legacy Hiperdex dash-token chapter rows
+// (merged/normalized to canonical dot tokens, progress/bookmarks remapped).
+try {
+  const repaired = repairHiperdexChapterIds(db);
+  if (
+    repaired.renamed + repaired.merged + repaired.pagesDropped + repaired.chapterNumbersFixed > 0
+  ) {
+    logger.info('Hiperdex chapter id repair applied', { ...repaired });
+  }
+} catch (error) {
+  logger.warn('Hiperdex chapter id repair failed', {
     error: error instanceof Error ? error.message : String(error),
   });
 }

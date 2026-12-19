@@ -822,18 +822,24 @@ export class PanelService {
     globalChapterId: string,
     pages: ChapterPages,
   ): Promise<void> {
-    await this.panelCache
-      .upsertChapter(panelRowId, {
-        source: sourceName,
-        sourceId: nativeId,
-        globalId: globalChapterId,
-        title: pages.chapterTitle ?? '',
-        sourceUrl: '',
-      })
-      .catch(() => {
-        /* persistence is best-effort */
-      });
-    const chapterRow = await this.panelCache.findChapterByGlobalId(globalChapterId);
+    // Only create the anchor chapter row when it is missing — reading a
+    // chapter must never overwrite the chapter list's number/title with
+    // page-payload metadata (or null chapterNumber). The FK on chapter_pages
+    // needs a chapter row, nothing more.
+    let chapterRow = await this.panelCache
+      .findChapterByGlobalId(globalChapterId)
+      .catch(() => undefined);
+    if (!chapterRow) {
+      chapterRow = await this.panelCache
+        .upsertChapter(panelRowId, {
+          source: sourceName,
+          sourceId: nativeId,
+          globalId: globalChapterId,
+          title: pages.chapterTitle ?? '',
+          sourceUrl: '',
+        })
+        .catch(() => undefined);
+    }
     if (chapterRow) {
       await this.panelCache
         .upsertChapterPages(
