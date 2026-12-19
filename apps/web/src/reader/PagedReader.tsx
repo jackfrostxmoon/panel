@@ -43,15 +43,6 @@ export function PagedReader({
    */
   eagerPages = false,
   /**
-   * Breathing room between the two pages of a spread. When off (the
-   * default) the sheets sit flush against the center seam like a
-   * printed book; when on, the 2% inner padding + 3px gutter are
-   * restored so the pages read as separate images. Vertical and
-   * gallery modes toggle the same setting via their own modifier
-   * classes — paged mode had a hardcoded gap that ignored it.
-   */
-  imageGap = false,
-  /**
    * Image width as a percent of the reader viewport (the "Image width"
    * slider). Shrinks the stage so a page never overflows — useful for
    * narrow text pages that otherwise look tiny in the full-width stage.
@@ -89,8 +80,6 @@ export function PagedReader({
    * data on metered connections.
    */
   eagerPages?: boolean;
-  /** Add spacing between the two pages of a double-page spread. */
-  imageGap?: boolean;
   /** Image width as a percent of the reader viewport (see settings). */
   imageWidth?: number;
   /**
@@ -369,7 +358,7 @@ export function PagedReader({
 
   return (
     <div
-      className={`paged-reader${effectiveDoublePage ? ' paged-reader--double' : ''}${imageGap ? ' paged-reader--gap' : ''}${fitToHeight ? ' paged-reader--fit-height' : ''}`}
+      className={`paged-reader${effectiveDoublePage ? ' paged-reader--double' : ''}${fitToHeight ? ' paged-reader--fit-height' : ''}`}
       onPointerDown={onPointerDown}
       onPointerUp={onPointerUp}
       role="region"

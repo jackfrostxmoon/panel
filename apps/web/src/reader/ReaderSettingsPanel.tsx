@@ -842,21 +842,23 @@ export function ReaderSettingsPanel({
             />
           </div>
 
-          <div className="reader-settings__row">
-            <span className="reader-settings__row-copy">
-              <span id="rs-imageGap" className="reader-settings__row-title">
-                Image gap
+          {settings.mode !== 'paged' && (
+            <div className="reader-settings__row">
+              <span className="reader-settings__row-copy">
+                <span id="rs-imageGap" className="reader-settings__row-title">
+                  Image gap
+                </span>
+                <span className="reader-settings__row-hint">
+                  Add spacing between pages when reading.
+                </span>
               </span>
-              <span className="reader-settings__row-hint">
-                Add spacing between pages when reading.
-              </span>
-            </span>
-            <Switch
-              checked={settings.imageGap}
-              labelledBy="rs-imageGap"
-              onChange={(imageGap) => onUpdate({ imageGap })}
-            />
-          </div>
+              <Switch
+                checked={settings.imageGap}
+                labelledBy="rs-imageGap"
+                onChange={(imageGap) => onUpdate({ imageGap })}
+              />
+            </div>
+          )}
 
           <div className="reader-settings__row">
             <span className="reader-settings__row-copy">

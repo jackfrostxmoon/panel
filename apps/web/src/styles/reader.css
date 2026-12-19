@@ -560,37 +560,19 @@
   overflow: hidden;
 }
 
-/* Each sheet is pushed toward the outer edge so the two pages lean into
-   the center gutter like a printed book. */
+/* Each sheet leans toward the outer edge like a printed book. Paged mode
+   ignores the image-gap setting: the sheets sit flush against each other,
+   rendering the spread as one continuous image with no center gap. */
 .paged-reader__sheet--left {
   justify-content: flex-end;
-  padding-right: 2%;
 }
 .paged-reader__sheet--right {
   justify-content: flex-start;
-  padding-left: 2%;
 }
 
-/* The gutter: a soft gradient seam down the middle of the spread. */
+/* No gutter seam in paged mode — a zero-width spacer keeps the flex layout
+   unchanged while the two sheets touch. */
 .paged-reader__seam {
-  flex: 0 0 3px;
-  background: linear-gradient(
-    to bottom,
-    transparent,
-    rgba(0, 0, 0, 0.55),
-    transparent
-  );
-  border-radius: 2px;
-}
-
-/* Image gap OFF (the default): the two sheets sit flush against the seam
-   and the gutter collapses to zero — a double-page spread renders as one
-   continuous image, no gap in the center. */
-.paged-reader:not(.paged-reader--gap) .paged-reader__sheet--left,
-.paged-reader:not(.paged-reader--gap) .paged-reader__sheet--right {
-  padding: 0;
-}
-.paged-reader:not(.paged-reader--gap) .paged-reader__seam {
   flex: 0 0 0;
 }
 

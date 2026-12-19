@@ -875,10 +875,12 @@ export function ReaderPage() {
         return;
       }
       if (intent === 'toggleGap') {
-        // Breathing room between pages: vertical + gallery stack pages,
-        // paged pairs the two sheets of a spread. All three modes honor
-        // the same toggle — paged mode used to hardcode a center gutter
-        // that ignored it entirely.
+        // Breathing room between pages — vertical and gallery only. Paged
+        // mode lays pages out on a single sheet and ignores the image gap.
+        if (settings.mode === 'paged') {
+          toast('Only available in vertical and gallery reading modes.', 'info');
+          return;
+        }
         event.preventDefault();
         update({ imageGap: !settings.imageGap });
         return;
@@ -1666,10 +1668,6 @@ export function ReaderPage() {
                  detached `new Image()` requests were deprioritized behind
                  the current spread's eager `<img>`. */
               eagerPages={settings.imageLoad === 'parallel' && !settings.dataSaver}
-              /* Forward the "Image gap" toggle so the center gutter of a
-                 double-page spread can be closed — paged mode used to
-                 hardcode a 2% sheet pad + 3px seam that ignored it. */
-              imageGap={settings.imageGap}
               /* Narrow the stage so a page never overflows — the same
                  "Image width" slider as vertical/gallery modes. Ignored
                  while fit-to-height is on. */
