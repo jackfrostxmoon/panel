@@ -1,4 +1,5 @@
 import type { Database } from './client.js';
+import { stripSeriesTitlePrefix } from '../sources/hiperdex/parser.js';
 
 /**
  * One-time idempotent repair for Hiperdex chapter ids.
@@ -23,6 +24,7 @@ export interface HiperdexChapterRepairResult {
   pagesDropped: number;
   chapterNumbersFixed: number;
   chapterTitlesFixed: number;
+  pageTitlesFixed: number;
   refsFixed: number;
 }
 
@@ -102,6 +104,7 @@ export function repairHiperdexChapterIds(db: Database): HiperdexChapterRepairRes
     pagesDropped: 0,
     chapterNumbersFixed: 0,
     chapterTitlesFixed: 0,
+    pageTitlesFixed: 0,
     refsFixed: 0,
   };
 
@@ -280,17 +283,26 @@ export function repairHiperdexChapterIds(db: Database): HiperdexChapterRepairRes
       .run();
     result.pagesDropped = Number(dropped.changes ?? 0);
 
-    // Backfill missing chapter numbers / generic titles on every HD row.
+    // Backfill missing chapter numbers / generic titles / long series-title
+    // prefixes on every HD row.
     const remaining = client
-      .query(`select id, global_id, title, chapter_number from chapters where source = 'hd'`)
-      .all() as Array<Pick<ChapterRow, 'id' | 'global_id' | 'title' | 'chapter_number'>>;
+      .query(
+        `select c.id, c.global_id, c.title, c.chapter_number, p.title as panel_title
+         from chapters c join panel p on p.id = c.panel_id
+         where c.source = 'hd'`,
+      )
+      .all() as Array<
+      Pick<ChapterRow, 'id' | 'global_id' | 'title' | 'chapter_number'> & {
+        panel_title: string;
+      }
+    >;
     for (const row of remaining) {
       const parsed = parseHdChapterId(row.global_id);
       if (!parsed) continue;
       const num = tokenNumber(parsed.token);
-      const nextTitle = isGenericTitle(row.title)
-        ? fallbackTitle(parsed.token)
-        : row.title;
+      const rawTitle = isGenericTitle(row.title) ? fallbackTitle(parsed.token) : row.title;
+      const nextTitle =
+        stripSeriesTitlePrefix(rawTitle, row.panel_title) ?? fallbackTitle(parsed.token);
       const nextNumber = row.chapter_number ?? num;
       const titleChanged = nextTitle !== row.title;
       const numberChanged = nextNumber !== row.chapter_number;
@@ -300,6 +312,25 @@ export function repairHiperdexChapterIds(db: Database): HiperdexChapterRepairRes
           .run(nextTitle, nextNumber, row.id);
         if (titleChanged) result.chapterTitlesFixed += 1;
         if (numberChanged) result.chapterNumbersFixed += 1;
+      }
+    }
+
+    // Normalize cached chapter-page titles too so reopening a chapter (and
+    // any progress save echoing that payload) stays concise.
+    const pageTitles = client
+      .query(
+        `select cp.id, cp.chapter_title, p.title as panel_title
+         from chapter_pages cp join panel p on p.id = cp.panel_id
+         where p.source = 'hd'`,
+      )
+      .all() as Array<{ id: string; chapter_title: string | null; panel_title: string }>;
+    for (const row of pageTitles) {
+      const nextTitle = stripSeriesTitlePrefix(row.chapter_title, row.panel_title);
+      if (nextTitle !== row.chapter_title) {
+        client
+          .query(`update chapter_pages set chapter_title = ? where id = ?`)
+          .run(nextTitle, row.id);
+        result.pageTitlesFixed += 1;
       }
     }
 

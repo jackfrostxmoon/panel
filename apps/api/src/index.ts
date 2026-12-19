@@ -117,7 +117,13 @@ try {
 try {
   const repaired = repairHiperdexChapterIds(db);
   if (
-    repaired.renamed + repaired.merged + repaired.pagesDropped + repaired.chapterNumbersFixed > 0
+    repaired.renamed +
+      repaired.merged +
+      repaired.pagesDropped +
+      repaired.chapterNumbersFixed +
+      repaired.chapterTitlesFixed +
+      repaired.pageTitlesFixed >
+    0
   ) {
     logger.info('Hiperdex chapter id repair applied', { ...repaired });
   }

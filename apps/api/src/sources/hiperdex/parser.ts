@@ -352,6 +352,25 @@ function cleanSiteTitle(raw: string | null): string | null {
   return cleaned.length > 0 ? cleaned : null;
 }
 
+/**
+ * Chapter labels on HD reader pages repeat the series name before the
+ * chapter ("Dosanko Gyaru Is Mega Cute Chapter 0"). Strip that prefix so
+ * progress/cards and chapter rows show the concise "Chapter 0" label used
+ * by the chapter list.
+ */
+export function stripSeriesTitlePrefix(
+  title: string | null,
+  panelTitle: string | null,
+): string | null {
+  if (!title) return null;
+  const trimmed = title.trim();
+  if (!trimmed) return null;
+  const series = panelTitle?.trim().replace(/\s+/g, ' ');
+  if (!series || !trimmed.toLowerCase().startsWith(series.toLowerCase())) return trimmed;
+  const rest = trimmed.slice(series.length).replace(/^[\s:|\-–—·]+/, '').trim();
+  return rest.length > 0 ? rest : trimmed;
+}
+
 /** Parse panel detail page */
 export function parsePanelPage(html: string, sourceUrl: string, baseUrl: string): RawPanelDetails {
   const jsonLd = extractJsonLdBook(html);
@@ -421,13 +440,16 @@ export function parseChapterReaderPage(html: string, baseUrl: string): RawChapte
   // Panel title from isPartOf
   const isPartOf = jsonLd?.isPartOf;
   const panelTitle =
-    (isPartOf as Record<string, unknown> | null)?.name as string | null ??
+    cleanSiteTitle((isPartOf as Record<string, unknown> | null)?.name as string | null) ??
     cleanSiteTitle(getOgProperty(html, 'og:title')) ??
     null;
 
-  // Chapter label from headline
-  const headline = cleanSiteTitle(jsonLd?.headline as string | null) ?? getOgProperty(html, 'og:title');
-  const readerLabel = headline ?? null;
+  // Chapter label from headline — strip the series-title prefix the site
+  // repeats there (and the "| HIPERDEX" suffix on og:title).
+  const rawHeadline =
+    (jsonLd?.headline as string | null) ?? getOgProperty(html, 'og:title');
+  const headline = cleanSiteTitle(rawHeadline);
+  const readerLabel = stripSeriesTitlePrefix(headline, panelTitle);
 
   // Cover from og:image
   const coverUrl = absoluteUrl(getOgProperty(html, 'og:image'), baseUrl);
