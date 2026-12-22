@@ -949,6 +949,117 @@
   color: #1c1e24;
 }
 
+/* Custom chapter jump dropdown: rows can carry the gold bookmark icon.
+   The menu is portalled to <body> and fixed-positioned by the component,
+   so these styles live outside the sidebar theme scope. */
+.reader-settings__chapter-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  text-align: left;
+}
+
+.reader-settings__chapter-trigger-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.reader-settings__chapter-trigger-label > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.reader-settings__chapter-chevron {
+  flex-shrink: 0;
+  color: var(--text-dim);
+  transition: transform var(--duration-fast) ease;
+}
+
+.reader-settings__chapter-chevron--open {
+  transform: rotate(180deg);
+}
+
+.reader-settings__chapter-bookmark {
+  flex-shrink: 0;
+  color: var(--bookmark-single);
+}
+
+.reader-settings__chapter-menu {
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  background: var(--surface-2);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-lg);
+  overflow-y: auto;
+  z-index: 90;
+}
+
+.reader-settings__chapter-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  width: 100%;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: var(--font-size-sm);
+  text-align: left;
+  cursor: pointer;
+}
+
+.reader-settings__chapter-option-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.reader-settings__chapter-option-slot {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+
+.reader-settings__chapter-option--active {
+  background: var(--surface-3);
+}
+
+.reader-settings__chapter-option--selected {
+  background: var(--accent-soft);
+  font-weight: var(--font-weight-semibold);
+}
+
+.reader-settings__chapter-menu--light {
+  background: #fff;
+  color: #1c1e24;
+  border-color: rgba(0, 0, 0, 0.14);
+}
+
+.reader-settings__chapter-menu--light .reader-settings__chapter-option--active {
+  background: #f0ede4;
+}
+
+.reader-settings__chapter-menu--light .reader-settings__chapter-option--selected {
+  background: rgba(229, 72, 77, 0.12);
+}
+
+.reader-settings__chapter-menu--light .reader-settings__chapter-bookmark,
+.reader-settings--light .reader-settings__chapter-bookmark {
+  color: #b7791f;
+}
+
 /* Saved-styles header: preset dropdown with an add (+) toggle beside it.
    The name field and the per-style / backup buttons only appear on demand
    so the group stays a single quiet row by default. */

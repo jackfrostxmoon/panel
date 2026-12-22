@@ -194,7 +194,7 @@ export function ReaderPage() {
     () => [...(chapters.data ?? [])].sort(compareChaptersAscending),
     [chapters.data],
   );
-  const { toggleBookmark } = useChapterBookmarkToggle({
+  const { toggleBookmark, bookmarkedChapterIds } = useChapterBookmarkToggle({
     // Falls back to the URL-derived id while the payload is still loading
     // so `V` never silently no-ops on `panelId === ''`.
     panelId: bookmarkPanelId,
@@ -1598,6 +1598,7 @@ export function ReaderPage() {
             onPageSelect={(target) => goToPage(target, 'instant')}
             chapters={sortedChapters}
             currentChapterId={data.chapterId}
+            bookmarkedChapterIds={bookmarkedChapterIds}
             onChapterSelect={goToChapterById}
           />
         )}

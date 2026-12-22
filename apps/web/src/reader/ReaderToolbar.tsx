@@ -80,6 +80,7 @@ export function useChapterBookmarkToggle({
 
   return {
     isCurrentChapterBookmarked,
+    bookmarkedChapterIds,
     toggleBookmark,
     isBookmarkPending: addBookmark.isPending || removeBookmark.isPending,
   };

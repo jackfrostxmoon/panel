@@ -1,15 +1,19 @@
 import type { Chapter } from '@panel/shared';
 import {
   cloneElement,
+  useCallback,
   useEffect,
   isValidElement,
   useId,
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type ReactElement,
   type ReactNode,
 } from 'react';
+import { createPortal } from 'react-dom';
+import { IconBookmark } from '../components/icons';
 import {
   DEFAULT_IMAGE_BRIGHTNESS,
   DEFAULT_READER_SETTINGS,
@@ -78,6 +82,7 @@ export function ReaderSettingsPanel({
   onPageSelect,
   chapters,
   currentChapterId,
+  bookmarkedChapterIds,
   onChapterSelect,
 }: {
   settings: ReaderSettings;
@@ -99,10 +104,13 @@ export function ReaderSettingsPanel({
   /** Chapter list of the current panel, for the chapter dropdown. */
   chapters: Chapter[];
   currentChapterId: string;
+  /** Global chapter ids bookmarked by the user (gold bookmark marker in the picker). */
+  bookmarkedChapterIds?: ReadonlySet<string>;
   onChapterSelect: (chapterId: string) => void;
 }) {
   const panelRef = useRef<HTMLDivElement>(null);
   const [activeTab, setActiveTab] = useState<'simple' | 'advanced'>('simple');
+  const [chapterMenuOpen, setChapterMenuOpen] = useState(false);
   const [presets, setPresets] = useState<ReaderStylePreset[]>([]);
   const [selectedPreset, setSelectedPreset] = useState('');
   const [draftName, setDraftName] = useState('');
@@ -290,18 +298,24 @@ export function ReaderSettingsPanel({
     const handleKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.stopPropagation();
+        // Close the chapter picker first; a second Escape closes settings.
+        if (chapterMenuOpen) {
+          setChapterMenuOpen(false);
+          return;
+        }
         onClose();
       }
     };
     document.addEventListener('keydown', handleKey, true);
     return () => document.removeEventListener('keydown', handleKey, true);
-  }, [open, onClose]);
+  }, [open, onClose, chapterMenuOpen]);
 
   // When the panel closes, blur any input inside it so keyboard shortcuts
   // don't reach a hidden range/number input (e.g. the image-width slider)
   // and cause rapid value changes / layout glitching while reading.
   useEffect(() => {
     if (open) return;
+    setChapterMenuOpen(false);
     const active = document.activeElement as HTMLElement | null;
     if (active && panelRef.current?.contains(active)) {
       active.blur();
@@ -678,14 +692,21 @@ export function ReaderSettingsPanel({
           <SettingGroup
             id="rs-chapter"
             title="Chapter"
-            hint="Switch to another chapter of this panel."
+            hint="Switch to another chapter of this panel. Bookmarked chapters show a gold bookmark."
             disabled={chapters.length === 0}
           >
-            <Select
+            <ChapterSelect
               value={currentChapterId}
               onChange={onChapterSelect}
-              options={chapters.map((chapter) => ({ value: chapter.id, label: chapter.title }))}
+              options={chapters.map((chapter) => ({
+                value: chapter.id,
+                label: chapter.title,
+                bookmarked: bookmarkedChapterIds?.has(chapter.id) ?? false,
+              }))}
               label="Go to chapter"
+              open={open && chapterMenuOpen}
+              onOpenChange={setChapterMenuOpen}
+              light={settings.background === 'light'}
             />
           </SettingGroup>
 
@@ -1583,6 +1604,262 @@ function Switch({
     >
       <span className="switch__thumb" />
     </button>
+  );
+}
+
+interface ChapterSelectOption {
+  value: string;
+  label: string;
+  bookmarked: boolean;
+}
+
+/**
+ * Accessible custom chapter dropdown. Unlike a native <select>, each option
+ * row can render the gold bookmark icon for bookmarked chapters. The menu is
+ * portalled and fixed-positioned so the scrolling settings body never clips it.
+ */
+function ChapterSelect({
+  value,
+  onChange,
+  options,
+  label,
+  open,
+  onOpenChange,
+  light,
+  disabled,
+}: {
+  value: string;
+  onChange: (value: string) => void;
+  options: ChapterSelectOption[];
+  label: string;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  light: boolean;
+  disabled?: boolean;
+}) {
+  const listboxId = useId();
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLUListElement>(null);
+  const selectedIndex = Math.max(
+    0,
+    options.findIndex((option) => option.value === value),
+  );
+  const selected = options[selectedIndex];
+  const [activeIndex, setActiveIndex] = useState(selectedIndex);
+  const [menuStyle, setMenuStyle] = useState<CSSProperties>({});
+
+  const updatePosition = useCallback(() => {
+    const rect = triggerRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const margin = 8;
+    const viewportH = window.innerHeight;
+    const viewportW = window.innerWidth;
+    const spaceBelow = viewportH - rect.bottom - margin;
+    const spaceAbove = rect.top - margin;
+    const openUp = spaceBelow < 200 && spaceAbove > spaceBelow;
+    const maxHeight = Math.max(140, Math.min(320, openUp ? spaceAbove : spaceBelow));
+    const width = Math.min(Math.max(rect.width, 220), viewportW - margin * 2);
+    const left = Math.min(Math.max(margin, rect.left), viewportW - width - margin);
+    setMenuStyle(
+      openUp
+        ? {
+            position: 'fixed',
+            left,
+            width,
+            maxHeight,
+            bottom: viewportH - rect.top + 4,
+          }
+        : {
+            position: 'fixed',
+            left,
+            width,
+            maxHeight,
+            top: rect.bottom + 4,
+          },
+    );
+  }, []);
+
+  const closeMenu = useCallback(
+    (refocus = false) => {
+      onOpenChange(false);
+      if (refocus) triggerRef.current?.focus();
+    },
+    [onOpenChange],
+  );
+
+  const openMenu = useCallback(() => {
+    if (disabled) return;
+    setActiveIndex(selectedIndex);
+    updatePosition();
+    onOpenChange(true);
+  }, [disabled, onOpenChange, selectedIndex, updatePosition]);
+
+  useEffect(() => {
+    if (!open) return;
+    updatePosition();
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (!target) return;
+      if (triggerRef.current?.contains(target) || menuRef.current?.contains(target)) return;
+      closeMenu();
+    };
+    const onViewportChange = () => updatePosition();
+    const onScroll = (event: Event) => {
+      const target = event.target as Node | null;
+      if (target && menuRef.current?.contains(target)) return;
+      updatePosition();
+    };
+    document.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('resize', onViewportChange);
+    window.addEventListener('scroll', onScroll, true);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('resize', onViewportChange);
+      window.removeEventListener('scroll', onScroll, true);
+    };
+  }, [open, updatePosition, closeMenu]);
+
+  useEffect(() => {
+    if (!open) return;
+    const option = menuRef.current?.querySelector<HTMLElement>(
+      `[data-index="${activeIndex}"]`,
+    );
+    option?.scrollIntoView({ block: 'nearest' });
+  }, [open, activeIndex]);
+
+  const handleKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>) => {
+    if (disabled) return;
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      if (!open) {
+        openMenu();
+        return;
+      }
+      const delta = event.key === 'ArrowDown' ? 1 : -1;
+      setActiveIndex((index) =>
+        Math.min(Math.max(index + delta, 0), Math.max(options.length - 1, 0)),
+      );
+      return;
+    }
+    if (event.key === 'Home' || event.key === 'End') {
+      if (!open) return;
+      event.preventDefault();
+      setActiveIndex(event.key === 'Home' ? 0 : Math.max(options.length - 1, 0));
+      return;
+    }
+    if ((event.key === 'Enter' || event.key === ' ') && open) {
+      event.preventDefault();
+      const option = options[activeIndex];
+      if (option) {
+        onChange(option.value);
+        closeMenu(true);
+      }
+      return;
+    }
+    if (event.key === 'Escape' && open) {
+      event.preventDefault();
+      closeMenu(true);
+      return;
+    }
+    if (event.key === 'Tab' && open) {
+      closeMenu();
+    }
+  };
+
+  return (
+    <>
+      <button
+        ref={triggerRef}
+        type="button"
+        className="reader-settings__select reader-settings__chapter-trigger"
+        aria-label={label}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-controls={open ? listboxId : undefined}
+        aria-activedescendant={open ? `${listboxId}-option-${activeIndex}` : undefined}
+        disabled={disabled || options.length === 0}
+        onClick={() => (open ? closeMenu() : openMenu())}
+        onKeyDown={handleKeyDown}
+      >
+        <span className="reader-settings__chapter-trigger-label">
+          {selected?.bookmarked && (
+            <IconBookmark
+              size={14}
+              filled
+              className="reader-settings__chapter-bookmark"
+            />
+          )}
+          <span>{selected?.label ?? 'No chapters'}</span>
+        </span>
+        <svg
+          className={`reader-settings__chapter-chevron${open ? ' reader-settings__chapter-chevron--open' : ''}`}
+          width="14"
+          height="14"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <polyline points="6 9 12 15 18 9" />
+        </svg>
+      </button>
+
+      {open &&
+        createPortal(
+          <ul
+            ref={menuRef}
+            id={listboxId}
+            role="listbox"
+            aria-label={label}
+            className={`reader-settings__chapter-menu${light ? ' reader-settings__chapter-menu--light' : ''}`}
+            style={menuStyle}
+          >
+            {options.map((option, index) => {
+              const isSelected = option.value === value;
+              const isActive = index === activeIndex;
+              return (
+                <li key={option.value} role="presentation">
+                  <button
+                    type="button"
+                    id={`${listboxId}-option-${index}`}
+                    role="option"
+                    aria-selected={isSelected}
+                    tabIndex={-1}
+                    data-index={index}
+                    className={`reader-settings__chapter-option${isSelected ? ' reader-settings__chapter-option--selected' : ''}${isActive ? ' reader-settings__chapter-option--active' : ''}`}
+                    onMouseEnter={() => setActiveIndex(index)}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => {
+                      onChange(option.value);
+                      closeMenu(true);
+                    }}
+                  >
+                    <span className="reader-settings__chapter-option-label">
+                      {option.label}
+                    </span>
+                    {option.bookmarked ? (
+                      <IconBookmark
+                        size={14}
+                        filled
+                        className="reader-settings__chapter-bookmark"
+                      />
+                    ) : (
+                      <span
+                        className="reader-settings__chapter-option-slot"
+                        aria-hidden="true"
+                      />
+                    )}
+                  </button>
+                </li>
+              );
+            })}
+          </ul>,
+          document.body,
+        )}
+    </>
   );
 }
 
