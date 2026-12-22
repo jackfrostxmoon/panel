@@ -93,13 +93,13 @@ export function FolderPickerDialog({
   const handleCreate = async () => {
     const trimmed = newName.trim();
     if (!trimmed) return;
+    toast(`Folder "${trimmed}" created`, 'success');
     try {
       const created = await createFolder.mutateAsync({ name: trimmed });
       // Auto-check the fresh folder so it's applied on Done.
       setSelected((prev) => new Set(prev).add(created.id));
       setNewName('');
       setCreating(false);
-      toast(`Folder "${trimmed}" created`, 'success');
     } catch (error) {
       toast(error instanceof Error ? error.message : 'Could not create folder.', 'error');
     }
@@ -118,6 +118,14 @@ export function FolderPickerDialog({
         if (defaultFolder && id === defaultFolder.id) continue;
         if (!selected.has(id)) toRemove.push(id);
       }
+      if (toAdd.length > 0 || toRemove.length > 0) {
+        toast(
+          toAdd.length > 0
+            ? `Added to ${toAdd.length} folder${toAdd.length === 1 ? '' : 's'}.`
+            : `Removed from ${toRemove.length} folder${toRemove.length === 1 ? '' : 's'}.`,
+          'success',
+        );
+      }
       // Run in order — removes first so a swap (e.g. A → B) never briefly
       // leaves the bookmark with no folder (the default is always set,
       // so this is just defensive).
@@ -126,14 +134,6 @@ export function FolderPickerDialog({
       }
       for (const folderId of toAdd) {
         await addItem.mutateAsync({ folderId, bookmarkId: bookmark.id });
-      }
-      if (toAdd.length > 0 || toRemove.length > 0) {
-        toast(
-          toAdd.length > 0
-            ? `Added to ${toAdd.length} folder${toAdd.length === 1 ? '' : 's'}.`
-            : `Removed from ${toRemove.length} folder${toRemove.length === 1 ? '' : 's'}.`,
-          'success',
-        );
       }
       onApplied?.();
       onClose();

@@ -1,4 +1,10 @@
-import { useMutation, useQuery, useQueryClient, type UseQueryOptions } from '@tanstack/react-query';
+import {
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type QueryKey,
+  type UseQueryOptions,
+} from '@tanstack/react-query';
 import { useCallback, useEffect, useReducer } from 'react';
 import type {
   AddBookmarkToFolderInput,
@@ -712,26 +718,295 @@ export function useProgressForPanel(panelId: string, opts?: QueryOpts<ReadingPro
 /* Mutations                                                                 */
 /* ------------------------------------------------------------------------ */
 
+/* ------------------------------------------------------------------------ */
+/* Optimistic cache helpers                                                 */
+/* ------------------------------------------------------------------------ */
+
+type QuerySnapshotEntry = { queryKey: QueryKey; data: unknown };
+
+const FOLDER_CONTENTS_KEY = ['bookmark-folders', 'contents'] as const;
+
+function snapshotQueries(
+  queryClient: ReturnType<typeof useQueryClient>,
+  descriptors: ReadonlyArray<{ key: QueryKey; prefix?: boolean }>,
+): QuerySnapshotEntry[] {
+  const snapshot: QuerySnapshotEntry[] = [];
+  const seen = new Set<string>();
+  for (const { key, prefix } of descriptors) {
+    if (prefix) {
+      for (const [queryKey, data] of queryClient.getQueriesData({ queryKey: key })) {
+        const id = JSON.stringify(queryKey);
+        if (seen.has(id)) continue;
+        seen.add(id);
+        snapshot.push({ queryKey, data });
+      }
+      continue;
+    }
+    const id = JSON.stringify(key);
+    if (seen.has(id)) continue;
+    seen.add(id);
+    snapshot.push({ queryKey: key, data: queryClient.getQueryData(key) });
+  }
+  return snapshot;
+}
+
+function restoreQueries(
+  queryClient: ReturnType<typeof useQueryClient>,
+  snapshot: readonly QuerySnapshotEntry[],
+): void {
+  for (const entry of snapshot) {
+    queryClient.setQueryData(entry.queryKey, entry.data);
+  }
+}
+
+function bookmarkSnapshotKeys(panelId?: string): Array<{ key: QueryKey; prefix?: boolean }> {
+  const keys: Array<{ key: QueryKey; prefix?: boolean }> = [
+    { key: queryKeys.bookmarks() },
+    { key: FOLDER_CONTENTS_KEY, prefix: true },
+  ];
+  if (panelId) keys.push({ key: queryKeys.bookmarkByPanel(panelId) });
+  return keys;
+}
+
+async function cancelBookmarkQueries(
+  queryClient: ReturnType<typeof useQueryClient>,
+  panelId?: string,
+): Promise<void> {
+  await queryClient.cancelQueries({ queryKey: queryKeys.bookmarks() });
+  await queryClient.cancelQueries({ queryKey: FOLDER_CONTENTS_KEY });
+  if (panelId) {
+    await queryClient.cancelQueries({ queryKey: queryKeys.bookmarkByPanel(panelId) });
+  }
+}
+
+/** Patch the bookmark list and every cached folder-contents list in place. */
+function patchBookmarkItems(
+  queryClient: ReturnType<typeof useQueryClient>,
+  updater: (items: Bookmark[]) => Bookmark[],
+): void {
+  queryClient.setQueryData<Bookmark[]>(queryKeys.bookmarks(), (previous) =>
+    previous === undefined ? previous : updater(previous),
+  );
+  queryClient.setQueriesData<BookmarkFolderContents>(
+    { queryKey: FOLDER_CONTENTS_KEY },
+    (previous) => (previous ? { ...previous, items: updater(previous.items) } : previous),
+  );
+}
+
+/** Patch the joined reading progress on every cached bookmark for a panel. */
+function patchBookmarkProgress(
+  queryClient: ReturnType<typeof useQueryClient>,
+  panelId: string,
+  progress: Bookmark['progress'],
+): void {
+  const update = (items: Bookmark[]) =>
+    items.map((bookmark) => (bookmark.panelId === panelId ? { ...bookmark, progress } : bookmark));
+  patchBookmarkItems(queryClient, update);
+  queryClient.setQueryData<Bookmark | null>(queryKeys.bookmarkByPanel(panelId), (previous) =>
+    previous ? { ...previous, progress } : previous,
+  );
+}
+
+function patchBookmarkFolderMembership(
+  queryClient: ReturnType<typeof useQueryClient>,
+  bookmarkId: string,
+  updater: (folderIds: string[]) => string[],
+): void {
+  const updateItems = (items: Bookmark[]) =>
+    items.map((bookmark) =>
+      bookmark.id === bookmarkId
+        ? { ...bookmark, folderIds: updater(bookmark.folderIds ?? []) }
+        : bookmark,
+    );
+  queryClient.setQueryData<Bookmark[]>(queryKeys.bookmarks(), (previous) =>
+    previous === undefined ? previous : updateItems(previous),
+  );
+  queryClient.setQueriesData<BookmarkFolderContents>(
+    { queryKey: FOLDER_CONTENTS_KEY },
+    (previous) => (previous ? { ...previous, items: updateItems(previous.items) } : previous),
+  );
+  queryClient.setQueriesData<Bookmark | null>(
+    { queryKey: ['bookmarks', 'by-panel'] },
+    (previous) =>
+      previous && previous.id === bookmarkId
+        ? { ...previous, folderIds: updater(previous.folderIds ?? []) }
+        : previous,
+  );
+}
+
+function findCachedBookmark(
+  queryClient: ReturnType<typeof useQueryClient>,
+  bookmarkId: string,
+): Bookmark | undefined {
+  const list = queryClient.getQueryData<Bookmark[]>(queryKeys.bookmarks());
+  const fromList = list?.find((bookmark) => bookmark.id === bookmarkId);
+  if (fromList) return fromList;
+  for (const [, contents] of queryClient.getQueriesData<BookmarkFolderContents>({
+    queryKey: FOLDER_CONTENTS_KEY,
+  })) {
+    const found = contents?.items.find((bookmark) => bookmark.id === bookmarkId);
+    if (found) return found;
+  }
+  for (const [, bookmark] of queryClient.getQueriesData<Bookmark | null>({
+    queryKey: ['bookmarks', 'by-panel'],
+  })) {
+    if (bookmark?.id === bookmarkId) return bookmark;
+  }
+  return undefined;
+}
+
+function chapterBookmarkSnapshotKeys(panelId: string): Array<{ key: QueryKey }> {
+  return [
+    { key: queryKeys.chapterBookmarks(panelId) },
+    { key: queryKeys.chapterBookmarkPanels() },
+  ];
+}
+
+function patchChapterBookmarkPanelCount(
+  queryClient: ReturnType<typeof useQueryClient>,
+  panelId: string,
+  delta: number,
+): void {
+  queryClient.setQueryData<ChapterBookmarkPanelSummary[]>(
+    queryKeys.chapterBookmarkPanels(),
+    (previous) => {
+      if (previous === undefined) return previous;
+      const existing = previous.find((row) => row.panelId === panelId);
+      if (!existing) {
+        return delta > 0 ? [...previous, { panelId, count: delta }] : previous;
+      }
+      const nextCount = existing.count + delta;
+      if (nextCount <= 0) return previous.filter((row) => row.panelId !== panelId);
+      return previous.map((row) => (row.panelId === panelId ? { ...row, count: nextCount } : row));
+    },
+  );
+}
+
 export function useAddBookmark() {
   const queryClient = useQueryClient();
-  return useMutation<Bookmark, ApiClientError, CreateBookmarkInput>({
+  return useMutation<
+    Bookmark,
+    ApiClientError,
+    CreateBookmarkInput,
+    { snapshot: QuerySnapshotEntry[]; alreadyBookmarked: boolean }
+  >({
     mutationFn: (input) => api.addBookmark(input),
+    onMutate: async (input) => {
+      await cancelBookmarkQueries(queryClient, input.panelId);
+      const snapshot = snapshotQueries(queryClient, bookmarkSnapshotKeys(input.panelId));
+      const byPanel = queryClient.getQueryData<Bookmark | null>(
+        queryKeys.bookmarkByPanel(input.panelId),
+      );
+      const alreadyBookmarked = Boolean(byPanel);
+      if (!byPanel) {
+        const foldersData = queryClient.getQueryData<{
+          folders: BookmarkFolder[];
+          defaultId: string | null;
+        }>(queryKeys.bookmarkFolders());
+        const defaultFolderId =
+          foldersData?.defaultId ?? foldersData?.folders.find((folder) => folder.isDefault)?.id;
+        const now = new Date().toISOString();
+        const optimistic: Bookmark = {
+          id: `optimistic:${input.panelId}`,
+          panelId: input.panelId,
+          title: input.title,
+          coverUrl: input.coverUrl ?? null,
+          source: input.source,
+          sourceUrl: input.sourceUrl,
+          createdAt: now,
+          updatedAt: now,
+          status: 'unknown',
+          genres: [],
+          summary: null,
+          altTitles: [],
+          authors: [],
+          artists: [],
+          latestChapter: null,
+          latestChapterCachedAt: null,
+          latestChapterPublishedAt: null,
+          folderIds: defaultFolderId ? [defaultFolderId] : [],
+          progress: null,
+        };
+        queryClient.setQueryData<Bookmark | null>(
+          queryKeys.bookmarkByPanel(input.panelId),
+          optimistic,
+        );
+        const list = queryClient.getQueryData<Bookmark[]>(queryKeys.bookmarks());
+        if (list && !list.some((bookmark) => bookmark.panelId === input.panelId)) {
+          queryClient.setQueryData<Bookmark[]>(queryKeys.bookmarks(), [optimistic, ...list]);
+        }
+        queryClient.setQueriesData<BookmarkFolderContents>(
+          { queryKey: FOLDER_CONTENTS_KEY },
+          (previous) => {
+            if (!previous?.folder?.isDefault) return previous;
+            if (previous.items.some((bookmark) => bookmark.panelId === input.panelId)) {
+              return previous;
+            }
+            return { ...previous, items: [optimistic, ...previous.items] };
+          },
+        );
+      }
+      return { snapshot, alreadyBookmarked };
+    },
     onSuccess: (bookmark) => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.bookmarks() });
-      queryClient.invalidateQueries({ queryKey: ['bookmark-folders', 'contents'] });
       queryClient.setQueryData(queryKeys.bookmarkByPanel(bookmark.panelId), bookmark);
+      const list = queryClient.getQueryData<Bookmark[]>(queryKeys.bookmarks());
+      if (list) {
+        const exists = list.some(
+          (item) => item.id === bookmark.id || item.panelId === bookmark.panelId,
+        );
+        queryClient.setQueryData<Bookmark[]>(
+          queryKeys.bookmarks(),
+          exists
+            ? list.map((item) =>
+                item.id === bookmark.id || item.panelId === bookmark.panelId ? bookmark : item,
+              )
+            : [bookmark, ...list],
+        );
+      }
+      queryClient.setQueriesData<BookmarkFolderContents>(
+        { queryKey: FOLDER_CONTENTS_KEY },
+        (previous) => {
+          if (!previous) return previous;
+          const has = previous.items.some(
+            (item) => item.id === bookmark.id || item.panelId === bookmark.panelId,
+          );
+          if (!has) return previous;
+          return {
+            ...previous,
+            items: previous.items.map((item) =>
+              item.id === bookmark.id || item.panelId === bookmark.panelId ? bookmark : item,
+            ),
+          };
+        },
+      );
+    },
+    onError: (_error, _input, context) => {
+      if (context) restoreQueries(queryClient, context.snapshot);
     },
   });
 }
 
 export function useRemoveBookmark() {
   const queryClient = useQueryClient();
-  return useMutation<{ id: string }, ApiClientError, { id: string; panelId: string }>({
+  return useMutation<
+    { id: string },
+    ApiClientError,
+    { id: string; panelId: string },
+    { snapshot: QuerySnapshotEntry[] }
+  >({
     mutationFn: ({ id }) => api.removeBookmark(id),
-    onSuccess: (_data, variables) => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.bookmarks() });
-      queryClient.invalidateQueries({ queryKey: ['bookmark-folders', 'contents'] });
-      queryClient.setQueryData(queryKeys.bookmarkByPanel(variables.panelId), null);
+    onMutate: async ({ id, panelId }) => {
+      await cancelBookmarkQueries(queryClient, panelId);
+      const snapshot = snapshotQueries(queryClient, bookmarkSnapshotKeys(panelId));
+      queryClient.setQueryData(queryKeys.bookmarkByPanel(panelId), null);
+      patchBookmarkItems(queryClient, (items) =>
+        items.filter((item) => item.id !== id && item.panelId !== panelId),
+      );
+      return { snapshot };
+    },
+    onError: (_error, _variables, context) => {
+      if (context) restoreQueries(queryClient, context.snapshot);
     },
   });
 }
@@ -792,83 +1067,284 @@ export function useClearRecentlyViewed() {
 
 export function useAddChapterBookmark() {
   const queryClient = useQueryClient();
-  return useMutation<ChapterBookmark, ApiClientError, CreateChapterBookmarkInput>({
+  return useMutation<
+    ChapterBookmark,
+    ApiClientError,
+    CreateChapterBookmarkInput,
+    { snapshot: QuerySnapshotEntry[]; wasBookmarked: boolean; hadList: boolean }
+  >({
     mutationFn: (input) => api.addChapterBookmark(input),
-    onSuccess: (bookmark) => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.chapterBookmarks(bookmark.panelId) });
-      queryClient.invalidateQueries({ queryKey: queryKeys.chapterBookmarkPanels() });
+    onMutate: async (input) => {
+      await queryClient.cancelQueries({ queryKey: queryKeys.chapterBookmarks(input.panelId) });
+      const snapshot = snapshotQueries(queryClient, chapterBookmarkSnapshotKeys(input.panelId));
+      const list = queryClient.getQueryData<ChapterBookmark[]>(
+        queryKeys.chapterBookmarks(input.panelId),
+      );
+      const wasBookmarked = list?.some((item) => item.chapterId === input.chapterId) ?? false;
+      if (list !== undefined && !wasBookmarked) {
+        const optimistic: ChapterBookmark = {
+          id: `optimistic:${input.chapterId}`,
+          panelId: input.panelId,
+          chapterId: input.chapterId,
+          createdAt: new Date().toISOString(),
+        };
+        queryClient.setQueryData(queryKeys.chapterBookmarks(input.panelId), [optimistic, ...list]);
+      }
+      if (list !== undefined && !wasBookmarked) {
+        patchChapterBookmarkPanelCount(queryClient, input.panelId, 1);
+      }
+      return { snapshot, wasBookmarked, hadList: list !== undefined };
+    },
+    onSuccess: (bookmark, input, context) => {
+      const list = queryClient.getQueryData<ChapterBookmark[]>(
+        queryKeys.chapterBookmarks(input.panelId),
+      );
+      if (list !== undefined) {
+        const exists = list.some((item) => item.chapterId === bookmark.chapterId);
+        queryClient.setQueryData<ChapterBookmark[]>(
+          queryKeys.chapterBookmarks(input.panelId),
+          exists
+            ? list.map((item) =>
+                item.chapterId === bookmark.chapterId ? bookmark : item,
+              )
+            : [bookmark, ...list],
+        );
+      } else if (!context?.hadList) {
+        void queryClient.invalidateQueries({
+          queryKey: queryKeys.chapterBookmarks(input.panelId),
+        });
+      }
+      // Panel counts are a small endpoint, but marking them stale without
+      // refetching keeps the current view stable until the next visit.
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.chapterBookmarkPanels(),
+        refetchType: 'none',
+      });
+    },
+    onError: (_error, _input, context) => {
+      if (context) restoreQueries(queryClient, context.snapshot);
     },
   });
 }
 
 export function useAddChapterBookmarks() {
   const queryClient = useQueryClient();
-  return useMutation<ChapterBookmark[], ApiClientError, CreateChapterBookmarksInput>({
+  return useMutation<
+    ChapterBookmark[],
+    ApiClientError,
+    CreateChapterBookmarksInput,
+    { snapshot: QuerySnapshotEntry[]; addedCount: number; hadList: boolean }
+  >({
     mutationFn: (input) => api.addChapterBookmarks(input),
-    onSuccess: (_data, variables) => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.chapterBookmarks(variables.panelId) });
-      queryClient.invalidateQueries({ queryKey: queryKeys.chapterBookmarkPanels() });
+    onMutate: async (input) => {
+      await queryClient.cancelQueries({ queryKey: queryKeys.chapterBookmarks(input.panelId) });
+      const snapshot = snapshotQueries(queryClient, chapterBookmarkSnapshotKeys(input.panelId));
+      const list = queryClient.getQueryData<ChapterBookmark[]>(
+        queryKeys.chapterBookmarks(input.panelId),
+      );
+      const existing = new Set((list ?? []).map((item) => item.chapterId));
+      const now = new Date().toISOString();
+      const newItems = input.chapters
+        .filter((chapter) => !existing.has(chapter.chapterId))
+        .map<ChapterBookmark>((chapter) => ({
+          id: `optimistic:${chapter.chapterId}`,
+          panelId: input.panelId,
+          chapterId: chapter.chapterId,
+          createdAt: now,
+        }));
+      if (list !== undefined && newItems.length > 0) {
+        queryClient.setQueryData(queryKeys.chapterBookmarks(input.panelId), [
+          ...newItems,
+          ...list,
+        ]);
+        patchChapterBookmarkPanelCount(queryClient, input.panelId, newItems.length);
+      }
+      return { snapshot, addedCount: newItems.length, hadList: list !== undefined };
+    },
+    onSuccess: (bookmarks, input, context) => {
+      const list = queryClient.getQueryData<ChapterBookmark[]>(
+        queryKeys.chapterBookmarks(input.panelId),
+      );
+      if (list !== undefined) {
+        const byChapter = new Map(bookmarks.map((item) => [item.chapterId, item] as const));
+        const knownChapters = new Set(list.map((item) => item.chapterId));
+        for (const chapter of input.chapters) {
+          if (!byChapter.has(chapter.chapterId) && !knownChapters.has(chapter.chapterId)) {
+            // Already in cache optimistically but the server didn't return it
+            // (idempotent conflict) — drop the optimistic placeholder.
+            byChapter.set(chapter.chapterId, {
+              id: `optimistic:${chapter.chapterId}`,
+              panelId: input.panelId,
+              chapterId: chapter.chapterId,
+              createdAt: new Date().toISOString(),
+            });
+          }
+        }
+        const merged = list.map((item) => byChapter.get(item.chapterId) ?? item);
+        const present = new Set(merged.map((item) => item.chapterId));
+        for (const bookmark of bookmarks) {
+          if (!present.has(bookmark.chapterId)) merged.unshift(bookmark);
+        }
+        queryClient.setQueryData(queryKeys.chapterBookmarks(input.panelId), merged);
+      } else if (!context?.hadList) {
+        void queryClient.invalidateQueries({
+          queryKey: queryKeys.chapterBookmarks(input.panelId),
+        });
+      }
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.chapterBookmarkPanels(),
+        refetchType: 'none',
+      });
+    },
+    onError: (_error, _input, context) => {
+      if (context) restoreQueries(queryClient, context.snapshot);
     },
   });
 }
 
 export function useRemoveChapterBookmark() {
   const queryClient = useQueryClient();
-  return useMutation<{ panelId: string; chapterId: string }, ApiClientError, { panelId: string; chapterId: string }>({
+  return useMutation<
+    { panelId: string; chapterId: string },
+    ApiClientError,
+    { panelId: string; chapterId: string },
+    { snapshot: QuerySnapshotEntry[] }
+  >({
     mutationFn: ({ panelId, chapterId }) => api.removeChapterBookmark(panelId, chapterId),
+    onMutate: async ({ panelId, chapterId }) => {
+      await queryClient.cancelQueries({ queryKey: queryKeys.chapterBookmarks(panelId) });
+      const snapshot = snapshotQueries(queryClient, chapterBookmarkSnapshotKeys(panelId));
+      const list = queryClient.getQueryData<ChapterBookmark[]>(queryKeys.chapterBookmarks(panelId));
+      const existed = list?.some((item) => item.chapterId === chapterId) ?? false;
+      if (list !== undefined) {
+        queryClient.setQueryData(
+          queryKeys.chapterBookmarks(panelId),
+          list.filter((item) => item.chapterId !== chapterId),
+        );
+      }
+      if (existed) patchChapterBookmarkPanelCount(queryClient, panelId, -1);
+      return { snapshot };
+    },
     onSuccess: (_data, variables) => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.chapterBookmarks(variables.panelId) });
-      queryClient.invalidateQueries({ queryKey: queryKeys.chapterBookmarkPanels() });
+      if (
+        queryClient.getQueryData<ChapterBookmark[]>(queryKeys.chapterBookmarks(variables.panelId)) ===
+        undefined
+      ) {
+        void queryClient.invalidateQueries({
+          queryKey: queryKeys.chapterBookmarks(variables.panelId),
+        });
+      }
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.chapterBookmarkPanels(),
+        refetchType: 'none',
+      });
+    },
+    onError: (_error, _variables, context) => {
+      if (context) restoreQueries(queryClient, context.snapshot);
     },
   });
 }
 
 export function useClearChapterBookmarks() {
   const queryClient = useQueryClient();
-  return useMutation<{ count: number }, ApiClientError, string>({
+  return useMutation<
+    { count: number },
+    ApiClientError,
+    string,
+    { snapshot: QuerySnapshotEntry[]; hadList: boolean }
+  >({
     mutationFn: (panelId) => api.clearChapterBookmarks(panelId),
-    onSuccess: (_data, panelId) => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.chapterBookmarks(panelId) });
-      queryClient.invalidateQueries({ queryKey: queryKeys.chapterBookmarkPanels() });
+    onMutate: async (panelId) => {
+      await queryClient.cancelQueries({ queryKey: queryKeys.chapterBookmarks(panelId) });
+      const snapshot = snapshotQueries(queryClient, chapterBookmarkSnapshotKeys(panelId));
+      const list = queryClient.getQueryData<ChapterBookmark[]>(queryKeys.chapterBookmarks(panelId));
+      if (list !== undefined && list.length > 0) {
+        queryClient.setQueryData<ChapterBookmark[]>(queryKeys.chapterBookmarks(panelId), []);
+        patchChapterBookmarkPanelCount(queryClient, panelId, -list.length);
+      }
+      return { snapshot, hadList: list !== undefined };
+    },
+    onSuccess: (_data, panelId, context) => {
+      if (!context?.hadList) {
+        void queryClient.invalidateQueries({ queryKey: queryKeys.chapterBookmarks(panelId) });
+      }
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.chapterBookmarkPanels(),
+        refetchType: 'none',
+      });
+    },
+    onError: (_error, _panelId, context) => {
+      if (context) restoreQueries(queryClient, context.snapshot);
     },
   });
 }
 
 export function useClearProgress() {
   const queryClient = useQueryClient();
-  return useMutation<{ count: number }, ApiClientError, string>({
+  return useMutation<
+    { count: number },
+    ApiClientError,
+    string,
+    { snapshot: QuerySnapshotEntry[] }
+  >({
     mutationFn: (panelId) =>
       isIncognito()
         ? Promise.resolve({ count: clearLocalProgressForPanel(panelId) })
         : api.clearProgress(panelId),
+    onMutate: async (panelId) => {
+      await cancelBookmarkQueries(queryClient, panelId);
+      const snapshot = snapshotQueries(queryClient, bookmarkSnapshotKeys(panelId));
+      patchBookmarkProgress(queryClient, panelId, null);
+      return { snapshot };
+    },
     onSuccess: (_data, panelId) => {
       queryClient.invalidateQueries({ queryKey: queryKeys.recentProgress() });
       queryClient.invalidateQueries({ queryKey: queryKeys.progressLatestByPanel(panelId) });
       queryClient.invalidateQueries({ queryKey: queryKeys.progressByPanel(panelId) });
-      queryClient.invalidateQueries({ queryKey: queryKeys.bookmarks() });
-      // The bookmarks page default view renders folder contents (which
-      // joins progress) — without this it keeps showing the cleared
-      // position until a manual refetch.
-      queryClient.invalidateQueries({ queryKey: ['bookmark-folders', 'contents'] });
+      queryClient.invalidateQueries({ queryKey: ['progress', panelId] });
+    },
+    onError: (_error, _panelId, context) => {
+      if (context) restoreQueries(queryClient, context.snapshot);
     },
   });
 }
 
 export function useSaveProgress() {
   const queryClient = useQueryClient();
-  return useMutation<ReadingProgress, ApiClientError, SaveProgressInput>({
+  return useMutation<
+    ReadingProgress,
+    ApiClientError,
+    SaveProgressInput,
+    { snapshot: QuerySnapshotEntry[] }
+  >({
     mutationFn: (input): Promise<ReadingProgress> =>
       isIncognito() ? Promise.resolve(saveLocalProgress(input)) : api.saveProgress(input),
-    onSuccess: (progress) => {
+    onMutate: async (input) => {
+      await cancelBookmarkQueries(queryClient, input.panelId);
+      const snapshot = snapshotQueries(queryClient, bookmarkSnapshotKeys(input.panelId));
+      patchBookmarkProgress(queryClient, input.panelId, {
+        chapterId: input.chapterId,
+        chapterTitle: input.chapterTitle ?? null,
+        updatedAt: new Date().toISOString(),
+      });
+      return { snapshot };
+    },
+    onSuccess: (progress, input) => {
       queryClient.setQueryData(queryKeys.progress(progress.panelId, progress.chapterId), progress);
-      // Keep the home "continue reading" rail fresh.
+      // Patch the bookmark caches in place instead of invalidating the heavy
+      // bookmark list / folder-contents queries on every chapter open.
+      patchBookmarkProgress(queryClient, progress.panelId, {
+        chapterId: progress.chapterId,
+        chapterTitle: input.chapterTitle ?? null,
+        updatedAt: progress.updatedAt,
+      });
+      // Keep the home "continue reading" rail fresh (small endpoints).
       queryClient.invalidateQueries({ queryKey: queryKeys.recentProgress() });
       queryClient.invalidateQueries({ queryKey: queryKeys.progressLatestByPanel(progress.panelId) });
       queryClient.invalidateQueries({ queryKey: queryKeys.progressByPanel(progress.panelId) });
-      queryClient.invalidateQueries({ queryKey: queryKeys.bookmarks() });
-      // Same folder-contents staleness as above: the card in the folder
-      // view would keep showing the old position / "Not started yet".
-      queryClient.invalidateQueries({ queryKey: ['bookmark-folders', 'contents'] });
+    },
+    onError: (_error, _input, context) => {
+      if (context) restoreQueries(queryClient, context.snapshot);
     },
   });
 }
@@ -888,22 +1364,72 @@ export function useReadingListByPanel(panelId: string, opts?: QueryOpts<ReadingL
 
 export function useUpsertReadingList() {
   const queryClient = useQueryClient();
-  return useMutation<ReadingListEntry, ApiClientError, UpsertReadingListInput>({
+  return useMutation<
+    ReadingListEntry,
+    ApiClientError,
+    UpsertReadingListInput,
+    { previous: ReadingListEntry | null | undefined }
+  >({
     mutationFn: (input) => api.upsertReadingList(input),
+    onMutate: async (input) => {
+      await queryClient.cancelQueries({
+        queryKey: queryKeys.readingListByPanel(input.panelId),
+      });
+      const previous = queryClient.getQueryData<ReadingListEntry | null>(
+        queryKeys.readingListByPanel(input.panelId),
+      );
+      const now = new Date().toISOString();
+      const optimistic: ReadingListEntry = {
+        id: previous?.id ?? `optimistic:${input.panelId}`,
+        panelId: input.panelId,
+        status: input.status,
+        createdAt: previous?.createdAt ?? now,
+        updatedAt: now,
+        title: input.title,
+        coverUrl: input.coverUrl ?? null,
+        source: input.source,
+        sourceUrl: input.sourceUrl,
+        progress: previous?.progress ?? null,
+      };
+      queryClient.setQueryData(queryKeys.readingListByPanel(input.panelId), optimistic);
+      return { previous };
+    },
     onSuccess: (entry) => {
       queryClient.setQueryData(queryKeys.readingListByPanel(entry.panelId), entry);
-      queryClient.invalidateQueries({ queryKey: queryKeys.readingList() });
+      queryClient.invalidateQueries({ queryKey: queryKeys.readingList(), refetchType: 'none' });
+    },
+    onError: (_error, input, context) => {
+      queryClient.setQueryData(
+        queryKeys.readingListByPanel(input.panelId),
+        context?.previous,
+      );
     },
   });
 }
 
 export function useRemoveReadingList() {
   const queryClient = useQueryClient();
-  return useMutation<{ panelId: string }, ApiClientError, string>({
+  return useMutation<
+    { panelId: string },
+    ApiClientError,
+    string,
+    { previous: ReadingListEntry | null | undefined }
+  >({
     mutationFn: (panelId) => api.removeReadingList(panelId),
+    onMutate: async (panelId) => {
+      await queryClient.cancelQueries({ queryKey: queryKeys.readingListByPanel(panelId) });
+      const previous = queryClient.getQueryData<ReadingListEntry | null>(
+        queryKeys.readingListByPanel(panelId),
+      );
+      queryClient.setQueryData(queryKeys.readingListByPanel(panelId), null);
+      return { previous };
+    },
     onSuccess: (_data, panelId) => {
       queryClient.setQueryData(queryKeys.readingListByPanel(panelId), null);
-      queryClient.invalidateQueries({ queryKey: queryKeys.readingList() });
+      queryClient.invalidateQueries({ queryKey: queryKeys.readingList(), refetchType: 'none' });
+    },
+    onError: (_error, panelId, context) => {
+      queryClient.setQueryData(queryKeys.readingListByPanel(panelId), context?.previous);
     },
   });
 }
@@ -929,12 +1455,14 @@ export function useBulkMarkChaptersRead() {
       // Per-chapter progress caches (reader resume state) go stale after a
       // bulk mark/unmark — invalidate by panel prefix so open readers refresh.
       queryClient.invalidateQueries({ queryKey: ['progress', variables.panelId] });
-      queryClient.invalidateQueries({ queryKey: queryKeys.bookmarks() });
-      queryClient.invalidateQueries({ queryKey: ['bookmark-folders', 'contents'] });
+      // Do NOT refetch the multi-MB bookmark library / folder contents here
+      // just to update joined progress; mark them stale so the next visit
+      // refreshes without blocking the bulk action.
+      queryClient.invalidateQueries({ queryKey: queryKeys.bookmarks(), refetchType: 'none' });
+      queryClient.invalidateQueries({ queryKey: FOLDER_CONTENTS_KEY, refetchType: 'none' });
       // Reading-list entries may have progress joined in.
       queryClient.invalidateQueries({ queryKey: queryKeys.readingList() });
-      // If we cleared progress for a panel, its "by-panel" bookmark entry
-      // (which joins progress) also needs refreshing.
+      // The single-panel bookmark lookup is tiny — refresh it immediately.
       queryClient.invalidateQueries({ queryKey: queryKeys.bookmarkByPanel(variables.panelId) });
     },
   });
@@ -1000,20 +1528,56 @@ export function usePanelRating(panelId: string, opts?: QueryOpts<PanelRating | n
 
 export function useSetPanelRating() {
   const queryClient = useQueryClient();
-  return useMutation<PanelRating, ApiClientError, SetPanelRatingInput>({
+  return useMutation<
+    PanelRating,
+    ApiClientError,
+    SetPanelRatingInput,
+    { previous: PanelRating | null | undefined }
+  >({
     mutationFn: (input) => api.setPanelRating(input),
+    onMutate: async (input) => {
+      await queryClient.cancelQueries({ queryKey: queryKeys.panelRating(input.panelId) });
+      const previous = queryClient.getQueryData<PanelRating | null>(
+        queryKeys.panelRating(input.panelId),
+      );
+      queryClient.setQueryData<PanelRating>(queryKeys.panelRating(input.panelId), {
+        panelId: input.panelId,
+        rating: input.rating,
+        updatedAt: new Date().toISOString(),
+      });
+      return { previous };
+    },
     onSuccess: (data) => {
       queryClient.setQueryData(queryKeys.panelRating(data.panelId), data);
+    },
+    onError: (_error, input, context) => {
+      queryClient.setQueryData(queryKeys.panelRating(input.panelId), context?.previous);
     },
   });
 }
 
 export function useClearPanelRating() {
   const queryClient = useQueryClient();
-  return useMutation<{ cleared: boolean }, ApiClientError, string>({
+  return useMutation<
+    { cleared: boolean },
+    ApiClientError,
+    string,
+    { previous: PanelRating | null | undefined }
+  >({
     mutationFn: (panelId) => api.clearPanelRating(panelId),
+    onMutate: async (panelId) => {
+      await queryClient.cancelQueries({ queryKey: queryKeys.panelRating(panelId) });
+      const previous = queryClient.getQueryData<PanelRating | null>(
+        queryKeys.panelRating(panelId),
+      );
+      queryClient.setQueryData(queryKeys.panelRating(panelId), null);
+      return { previous };
+    },
     onSuccess: (_data, panelId) => {
       queryClient.setQueryData(queryKeys.panelRating(panelId), null);
+    },
+    onError: (_error, panelId, context) => {
+      queryClient.setQueryData(queryKeys.panelRating(panelId), context?.previous);
     },
   });
 }
@@ -1040,14 +1604,35 @@ export function useTagsByPanel(panelId: string, opts?: QueryOpts<Tag[]>) {
   });
 }
 
-/** Replace a panel's tag set; invalidates both tag caches. */
+/** Replace a panel's tag set; patches its cache immediately and marks the tag list stale. */
 export function useSetPanelTags() {
   const queryClient = useQueryClient();
-  return useMutation<Tag[], ApiClientError, { panelId: string; names: string[] }>({
+  return useMutation<
+    Tag[],
+    ApiClientError,
+    { panelId: string; names: string[] },
+    { previous: Tag[] | undefined }
+  >({
     mutationFn: ({ panelId, names }) => api.setPanelTags(panelId, names),
-    onSuccess: (_data, variables) => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.tags() });
-      queryClient.setQueryData(queryKeys.tagsByPanel(variables.panelId), _data);
+    onMutate: async (variables) => {
+      await queryClient.cancelQueries({ queryKey: queryKeys.tagsByPanel(variables.panelId) });
+      const previous = queryClient.getQueryData<Tag[]>(queryKeys.tagsByPanel(variables.panelId));
+      const previousByName = new Map(
+        (previous ?? []).map((tag) => [tag.name.toLowerCase(), tag] as const),
+      );
+      const optimistic = variables.names.map<Tag>((name, index) => {
+        const existing = previousByName.get(name.toLowerCase());
+        return existing ?? { id: `optimistic:${name.toLowerCase()}:${index}`, name };
+      });
+      queryClient.setQueryData(queryKeys.tagsByPanel(variables.panelId), optimistic);
+      return { previous };
+    },
+    onSuccess: (data, variables) => {
+      queryClient.setQueryData(queryKeys.tagsByPanel(variables.panelId), data);
+      queryClient.invalidateQueries({ queryKey: queryKeys.tags(), refetchType: 'none' });
+    },
+    onError: (_error, variables, context) => {
+      queryClient.setQueryData(queryKeys.tagsByPanel(variables.panelId), context?.previous);
     },
   });
 }
@@ -1110,26 +1695,73 @@ export function useDeleteBookmarkFolder() {
 
 export function useAddBookmarkToFolder() {
   const queryClient = useQueryClient();
-  return useMutation<{ added: boolean }, ApiClientError, AddBookmarkToFolderInput>({
+  return useMutation<
+    { added: boolean },
+    ApiClientError,
+    AddBookmarkToFolderInput,
+    { snapshot: QuerySnapshotEntry[] }
+  >({
     mutationFn: (input) => api.addBookmarkToFolder(input),
-    onSuccess: (_data, variables) => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.bookmarkFolderContents(variables.folderId) });
-      queryClient.invalidateQueries({ queryKey: queryKeys.bookmarkFolderContents(null) });
-      // The flat "All bookmarks" view embeds each bookmark's folderIds, so
-      // a folder membership change has to refetch the list too.
-      queryClient.invalidateQueries({ queryKey: queryKeys.bookmarks() });
+    onMutate: async ({ folderId, bookmarkId }) => {
+      await cancelBookmarkQueries(queryClient);
+      const snapshot = snapshotQueries(queryClient, bookmarkSnapshotKeys());
+      patchBookmarkFolderMembership(queryClient, bookmarkId, (folderIds) =>
+        folderIds.includes(folderId) ? folderIds : [...folderIds, folderId],
+      );
+      const bookmark = findCachedBookmark(queryClient, bookmarkId);
+      if (bookmark) {
+        queryClient.setQueriesData<BookmarkFolderContents>(
+          { queryKey: FOLDER_CONTENTS_KEY },
+          (previous) => {
+            if (!previous || previous.folder?.id !== folderId) return previous;
+            if (previous.items.some((item) => item.id === bookmarkId)) return previous;
+            const nextBookmark: Bookmark = {
+              ...bookmark,
+              folderIds: bookmark.folderIds?.includes(folderId)
+                ? bookmark.folderIds
+                : [...(bookmark.folderIds ?? []), folderId],
+            };
+            return { ...previous, items: [nextBookmark, ...previous.items] };
+          },
+        );
+      }
+      return { snapshot };
+    },
+    onError: (_error, _variables, context) => {
+      if (context) restoreQueries(queryClient, context.snapshot);
     },
   });
 }
 
 export function useRemoveBookmarkFromFolder() {
   const queryClient = useQueryClient();
-  return useMutation<{ removed: boolean }, ApiClientError, RemoveBookmarkFromFolderInput>({
+  return useMutation<
+    { removed: boolean },
+    ApiClientError,
+    RemoveBookmarkFromFolderInput,
+    { snapshot: QuerySnapshotEntry[] }
+  >({
     mutationFn: (input) => api.removeBookmarkFromFolder(input),
-    onSuccess: (_data, variables) => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.bookmarkFolderContents(variables.folderId) });
-      queryClient.invalidateQueries({ queryKey: queryKeys.bookmarkFolderContents(null) });
-      queryClient.invalidateQueries({ queryKey: queryKeys.bookmarks() });
+    onMutate: async ({ folderId, bookmarkId }) => {
+      await cancelBookmarkQueries(queryClient);
+      const snapshot = snapshotQueries(queryClient, bookmarkSnapshotKeys());
+      patchBookmarkFolderMembership(queryClient, bookmarkId, (folderIds) =>
+        folderIds.filter((id) => id !== folderId),
+      );
+      queryClient.setQueriesData<BookmarkFolderContents>(
+        { queryKey: FOLDER_CONTENTS_KEY },
+        (previous) => {
+          if (!previous || previous.folder?.id !== folderId) return previous;
+          return {
+            ...previous,
+            items: previous.items.filter((item) => item.id !== bookmarkId),
+          };
+        },
+      );
+      return { snapshot };
+    },
+    onError: (_error, _variables, context) => {
+      if (context) restoreQueries(queryClient, context.snapshot);
     },
   });
 }

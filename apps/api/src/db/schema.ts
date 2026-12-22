@@ -97,6 +97,9 @@ export const chapters = sqliteTable(
     uniqueIndex('chapters_source_source_id_key').on(t.source, t.sourceId),
     uniqueIndex('chapters_global_id_key').on(t.globalId),
     index('chapters_panel_id_idx').on(t.panelId),
+    // Covers the bookmarks/folder-contents "latest chapter per panel" window
+    // query (partition by panel_id order by chapter_number desc, cached_at desc).
+    index('chapters_panel_number_cached_idx').on(t.panelId, t.chapterNumber, t.cachedAt),
   ],
 );
 
@@ -270,6 +273,8 @@ export const readingProgress = sqliteTable(
   (t) => [
     uniqueIndex('reading_progress_panel_chapter_key').on(t.panelId, t.chapterId),
     index('reading_progress_updated_at_idx').on(t.updatedAt),
+    // Covers latest-progress-per-panel lookups and ordering.
+    index('reading_progress_panel_updated_idx').on(t.panelId, t.updatedAt),
   ],
 );
 

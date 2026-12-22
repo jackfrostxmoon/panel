@@ -581,8 +581,10 @@ export function ReaderPage() {
       queryClient.invalidateQueries({ queryKey: queryKeys.recentProgress() });
       queryClient.invalidateQueries({ queryKey: queryKeys.progressLatestByPanel(payload.panelId) });
       queryClient.invalidateQueries({ queryKey: queryKeys.progressByPanel(payload.panelId) });
-      queryClient.invalidateQueries({ queryKey: queryKeys.bookmarks() });
-      queryClient.invalidateQueries({ queryKey: ['bookmark-folders', 'contents'] });
+      // Mark the multi-MB bookmark caches stale without refetching them now;
+      // the next bookmarks/panel view refreshes them on mount.
+      queryClient.invalidateQueries({ queryKey: queryKeys.bookmarks(), refetchType: 'none' });
+      queryClient.invalidateQueries({ queryKey: ['bookmark-folders', 'contents'], refetchType: 'none' });
     };
     // Incognito: the beacon never reaches the network — progress is
     // browser-local, same as the hook-driven saves.

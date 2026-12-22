@@ -34,13 +34,9 @@ export class TagService {
       this.tags.list(),
       this.tags.listPanelRowIdsByTag(),
     ]);
-    // Map row ids → global ids in one query round-trip per tag row id set.
+    // Map row ids → global ids in one query (previously one lookup per panel).
     const panelRowIds = [...new Set(mapping.map((m) => m.panelId))];
-    const globalById = new Map<string, string>();
-    for (const rowId of panelRowIds) {
-      const row = await this.panelCache.findPanelByRowId(rowId);
-      if (row) globalById.set(rowId, row.globalId);
-    }
+    const globalById = await this.panelCache.findPanelGlobalIdsByRowIds(panelRowIds);
     return rows.map((tag) => ({
       ...toApiTag(tag),
       panelIds: mapping

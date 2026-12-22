@@ -41,16 +41,16 @@ export function StarRating({ panelId, rating }: { panelId: string; rating: numbe
     // settles.
     setPinned(false);
     if (value === rating) {
+      toast('Rating removed');
       clearRating.mutate(panelId, {
-        onSuccess: () => toast('Rating removed'),
         onError: (error) => toast(error.message, 'error'),
       });
       return;
     }
+    toast(`Rated ${value} of 5`, 'success');
     setRating.mutate(
       { panelId, rating: value },
       {
-        onSuccess: () => toast(`Rated ${value} of 5`, 'success'),
         onError: (error) => toast(error.message, 'error'),
       },
     );

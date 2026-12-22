@@ -55,20 +55,20 @@ export function LatestCardActions({
       setConfirmRemove(false);
       return;
     }
+    setConfirmRemove(false);
+    toast(`Removed "${title}" from bookmarks`);
     try {
       await removeBookmark.mutateAsync({ id: bookmark.id, panelId });
-      toast(`Removed "${title}" from bookmarks`);
     } catch (error) {
       toast(
         error instanceof Error ? error.message : 'Could not remove bookmark.',
         'error',
       );
-    } finally {
-      setConfirmRemove(false);
     }
   };
 
   const handleAdd = async () => {
+    toast('Added to bookmarks', 'success');
     try {
       await addBookmark.mutateAsync({
         panelId,
@@ -77,7 +77,6 @@ export function LatestCardActions({
         sourceUrl,
         coverUrl,
       });
-      toast('Added to bookmarks', 'success');
     } catch (error) {
       toast(
         error instanceof Error ? error.message : 'Could not add bookmark.',

@@ -71,7 +71,6 @@ export function BookmarksPage() {
   useDocumentTitle('Bookmarks');
   // W/S hold-to-glide fast scroll (shared with the latest page).
   useFastScrollKeys();
-  const bookmarks = useBookmarks();
   const clearCoverMutation = useClearImageCacheByTag();
   /** Per-panel nonce to bust the browser cache after a cover clear. */
   const [coverNonces, setCoverNonces] = useState<ReadonlyMap<string, number>>(new Map());
@@ -301,6 +300,9 @@ export function BookmarksPage() {
   const activeFolderQueryId: string | null = viewingAll
     ? null
     : (activeFolderId ?? effectiveDefaultFolderId);
+  // Only fetch the flat bookmark list when the all-bookmarks view is active;
+  // the default folder view uses the folder-contents query instead.
+  const bookmarks = useBookmarks({ enabled: viewingAll });
   const folderContents = useActiveFolderContents(
     viewingAll ? null : activeFolderQueryId,
   );
@@ -327,6 +329,7 @@ export function BookmarksPage() {
   const sourceIsLoading = viewingAll ? bookmarks.isLoading : folderContents.isLoading;
   const { settings } = useDisplaySettings();
   const sourceIsError = viewingAll ? bookmarks.isError : folderContents.isError;
+  const sourceIsSuccess = viewingAll ? bookmarks.isSuccess : folderContents.isSuccess;
 
   /** Genres across the bookmarks in view, for the dropdown options. Every
       option matches at least one bookmark by construction. Deduplicated
@@ -484,13 +487,13 @@ export function BookmarksPage() {
 
   const handleRemove = async () => {
     if (!pendingRemoval) return;
+    const doomed = pendingRemoval;
+    setPendingRemoval(null);
+    toast(`Removed "${doomed.title}" from bookmarks`);
     try {
-      await removeBookmark.mutateAsync({ id: pendingRemoval.id, panelId: pendingRemoval.panelId });
-      toast(`Removed "${pendingRemoval.title}" from bookmarks`);
+      await removeBookmark.mutateAsync({ id: doomed.id, panelId: doomed.panelId });
     } catch (error) {
       toast(error instanceof Error ? error.message : 'Could not remove bookmark.', 'error');
-    } finally {
-      setPendingRemoval(null);
     }
   };
 
@@ -510,6 +513,8 @@ export function BookmarksPage() {
       const current = new Set(bookmark.folderIds ?? []);
       // Add the new target first so a drop on a folder it already lives in
       // is a silent no-op rather than a remove-then-re-add round trip.
+      const target = allFolders.find((f) => f.id === targetFolderId);
+      toast(`Moved to "${target?.name ?? 'folder'}"`, 'success');
       if (!current.has(targetFolderId)) {
         await addToFolder.mutateAsync({ folderId: targetFolderId, bookmarkId: bookmark.id });
         current.add(targetFolderId);
@@ -525,8 +530,6 @@ export function BookmarksPage() {
       for (const folderId of toRemove) {
         await removeFromFolder.mutateAsync({ folderId, bookmarkId: bookmark.id });
       }
-      const target = allFolders.find((f) => f.id === targetFolderId);
-      toast(`Moved to "${target?.name ?? 'folder'}"`, 'success');
     },
     [addToFolder, removeFromFolder, allFolders, toast],
   );
@@ -817,7 +820,7 @@ export function BookmarksPage() {
         />
         {/* Keep the toolbar mounted when filters narrow the view to nothing:
             hiding it would remove the only way to unselect a genre. */}
-        {layoutReady && bookmarks.isSuccess && (bookmarks.data.length > 0 || filtersActive) && (
+        {layoutReady && sourceIsSuccess && ((sourceData?.length ?? 0) > 0 || filtersActive) && (
           <>
             <SourceFilter value={sourceFilter} onChange={setSourceFilter} allowAll />
             <div className="search-filters search-filters--toggles" role="group" aria-label="Bookmarks view options">

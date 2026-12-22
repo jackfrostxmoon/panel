@@ -9,7 +9,6 @@ import { dedupeGenreLabels } from '../lib/text.js';
 import { safeCoverUrl } from '../lib/coverGuard.js';
 import type { BookmarkFolderRepository } from '../repositories/bookmarkRepository.js';
 import type { BookmarkRepository } from '../repositories/bookmarkRepository.js';
-import type { PanelCacheRepository } from '../repositories/panelCacheRepository.js';
 import type { BookmarkFolderRow, PanelRow } from '../db/schema.js';
 
 /**
@@ -24,7 +23,6 @@ export class BookmarkFolderService {
   constructor(
     private readonly folders: BookmarkFolderRepository,
     private readonly bookmarks: BookmarkRepository,
-    private readonly panelCache: PanelCacheRepository,
   ) {}
 
   async list(): Promise<BookmarkFolderRow[]> {
@@ -117,13 +115,16 @@ export class BookmarkFolderService {
     const items: Bookmark[] = [];
     const panelRows: PanelRow[] = [];
     const bookmarkRows: { id: string; createdAt: Date; updatedAt: Date }[] = [];
+    // One joined query for the whole folder instead of two lookups per item.
+    const joined = await this.bookmarks.listWithPanelsByIds(
+      itemRows.map((item) => item.bookmarkId),
+    );
+    const byBookmarkId = new Map(joined.map((row) => [row.bookmark.id, row] as const));
     for (const item of itemRows) {
-      const bookmark = await this.bookmarks.findById(item.bookmarkId);
-      if (!bookmark) continue;
-      const panelRow = await this.panelCache.findPanelByRowId(bookmark.panelId);
-      if (!panelRow) continue;
-      bookmarkRows.push(bookmark);
-      panelRows.push(panelRow);
+      const row = byBookmarkId.get(item.bookmarkId);
+      if (!row) continue;
+      bookmarkRows.push(row.bookmark);
+      panelRows.push(row.panel);
     }
     const latestChapters = await this.bookmarks.latestChapterTitles(
       panelRows.map((m) => m.id),

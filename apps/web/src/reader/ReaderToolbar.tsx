@@ -57,9 +57,10 @@ export function useChapterBookmarkToggle({
     const currentChapter = chapters.find((c) => c.id === chapterId);
     try {
       if (isCurrentChapterBookmarked) {
-        await removeChapterBookmark({ panelId, chapterId });
         toast(`Removed bookmark from "${chapterTitle ?? 'Chapter'}"`, 'success');
+        await removeChapterBookmark({ panelId, chapterId });
       } else {
+        toast(`Bookmarked "${chapterTitle ?? 'Chapter'}"`, 'success');
         await addChapterBookmark({
           panelId,
           chapterId,
@@ -68,7 +69,6 @@ export function useChapterBookmarkToggle({
           sourceUrl: currentChapter?.sourceUrl ?? '',
           publishedAt: currentChapter?.publishedAt ?? null,
         });
-        toast(`Bookmarked "${chapterTitle ?? 'Chapter'}"`, 'success');
       }
     } catch (error) {
       toast(

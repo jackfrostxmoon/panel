@@ -221,6 +221,16 @@ export class PanelCacheRepository {
     return row;
   }
 
+  /** Row id → global id for many panels in one query (tag/panel mapping). */
+  async findPanelGlobalIdsByRowIds(rowIds: readonly string[]): Promise<Map<string, string>> {
+    if (rowIds.length === 0) return new Map();
+    const rows = await this.db
+      .select({ id: panel.id, globalId: panel.globalId })
+      .from(panel)
+      .where(inArray(panel.id, [...rowIds]));
+    return new Map(rows.map((row) => [row.id, row.globalId] as const));
+  }
+
   /**
    * Case-insensitive substring search over the cached credit column
    * (`authors` / `artists`), scoped to the given sources. Used to merge

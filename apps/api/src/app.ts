@@ -104,7 +104,7 @@ export function createApp({ config, db, registry }: AppDeps): BuiltApp {
   // Services
   const panelService = new PanelService(registry, config.cache, panelCacheRepo);
   const bookmarkService = new BookmarkService(bookmarkRepo, panelCacheRepo, bookmarkFolderRepo);
-  const bookmarkFolderService = new BookmarkFolderService(bookmarkFolderRepo, bookmarkRepo, panelCacheRepo);
+  const bookmarkFolderService = new BookmarkFolderService(bookmarkFolderRepo, bookmarkRepo);
   const panelRatingService = new PanelRatingService(panelRatingRepo, panelCacheRepo);
   const tagService = new TagService(tagRepo, panelCacheRepo);
   const chapterBookmarkService = new ChapterBookmarkService(chapterBookmarkRepo, panelCacheRepo, registry);

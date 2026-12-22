@@ -31,6 +31,7 @@ export function ChapterBookmarkButton({
   if (incognito) return null;
 
   const handleAdd = async () => {
+    toast('Chapter bookmarked', 'success');
     try {
       await addBookmark.mutateAsync({
         panelId,
@@ -40,7 +41,6 @@ export function ChapterBookmarkButton({
         sourceUrl: chapter.sourceUrl,
         publishedAt: chapter.publishedAt,
       });
-      toast('Chapter bookmarked', 'success');
       onToggle?.();
     } catch (error) {
       toast(error instanceof Error ? error.message : 'Could not bookmark chapter.', 'error');
@@ -48,14 +48,13 @@ export function ChapterBookmarkButton({
   };
 
   const handleRemove = async () => {
+    setConfirming(false);
+    toast('Chapter bookmark removed');
     try {
       await removeBookmark.mutateAsync({ panelId, chapterId: chapter.id });
-      toast('Chapter bookmark removed');
       onToggle?.();
     } catch (error) {
       toast(error instanceof Error ? error.message : 'Could not remove bookmark.', 'error');
-    } finally {
-      setConfirming(false);
     }
   };
 

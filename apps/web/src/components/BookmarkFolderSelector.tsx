@@ -160,11 +160,11 @@ export function BookmarkFolderSelector({
   const handleCreate = async () => {
     const trimmed = newName.trim();
     if (!trimmed) return;
+    toast(`Folder "${trimmed}" created`, 'success');
     try {
       await createFolder.mutateAsync({ name: trimmed });
       setNewName('');
       setCreating(false);
-      toast(`Folder "${trimmed}" created`, 'success');
     } catch (error) {
       toast(error instanceof Error ? error.message : 'Could not create folder.', 'error');
     }
@@ -173,23 +173,23 @@ export function BookmarkFolderSelector({
   const handleRename = async (id: string) => {
     const trimmed = renameValue.trim();
     if (!trimmed) return;
+    toast('Folder renamed', 'success');
     try {
       await renameFolder.mutateAsync({ id, name: trimmed });
       setRenamingId(null);
       setRenameValue('');
-      toast('Folder renamed', 'success');
     } catch (error) {
       toast(error instanceof Error ? error.message : 'Could not rename folder.', 'error');
     }
   };
 
   const handleDelete = async (id: string) => {
+    toast('Folder deleted', 'success');
+    setPendingDelete(null);
     try {
       await deleteFolder.mutateAsync(id);
       if (activeFolderId === id) onPick(null);
       if (defaultFolderId === id) onSetDefault(null);
-      setPendingDelete(null);
-      toast('Folder deleted', 'success');
     } catch (error) {
       toast(error instanceof Error ? error.message : 'Could not delete folder.', 'error');
     }

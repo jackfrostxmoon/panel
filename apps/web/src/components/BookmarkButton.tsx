@@ -50,6 +50,11 @@ export function BookmarkToggle({ panel }: { panel: Panel }) {
       setConfirming(true);
       return;
     }
+    // Optimistic: show feedback immediately; the hook patches the cache
+    // before the request settles and rolls it back on failure.
+    setJustAdded(true);
+    window.setTimeout(() => setJustAdded(false), 450);
+    toast('Added to bookmarks', 'success');
     void addBookmark
       .mutateAsync({
         panelId: panel.id,
@@ -59,12 +64,10 @@ export function BookmarkToggle({ panel }: { panel: Panel }) {
         sourceUrl: panel.sourceUrl,
       })
       .then(() => {
-        setJustAdded(true);
-        window.setTimeout(() => setJustAdded(false), 450);
-        toast('Added to bookmarks', 'success');
         // Skip the folder picker when there is no choice to make (a single
         // folder, or the folder list hasn't loaded) or the user turned off
-        // "Ask where to save" in the bookmarks folder menu.
+        // "Ask where to save" in the bookmarks folder menu. Wait for the
+        // server response so the picker gets the real bookmark id.
         if ((folderData?.folders.length ?? 0) > 1 && autoOpenFolderPicker) {
           setPickerOpen(true);
         }
@@ -76,13 +79,12 @@ export function BookmarkToggle({ panel }: { panel: Panel }) {
 
   const handleRemove = async () => {
     if (!bookmark) return;
+    setConfirming(false);
+    toast('Removed from bookmarks');
     try {
       await removeBookmark.mutateAsync({ id: bookmark.id, panelId: panel.id });
-      toast('Removed from bookmarks');
     } catch (error) {
       toast(error instanceof Error ? error.message : 'Could not remove bookmark.', 'error');
-    } finally {
-      setConfirming(false);
     }
   };
 

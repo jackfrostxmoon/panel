@@ -75,6 +75,7 @@ export function ChapterBookmarkActions({
       toast('No chapters to bookmark', 'info');
       return;
     }
+    toast(`Bookmarked ${chapters.length} chapter${chapters.length === 1 ? '' : 's'}`, 'success');
     try {
       await addBookmarks.mutateAsync({
         panelId,
@@ -86,20 +87,18 @@ export function ChapterBookmarkActions({
           publishedAt: ch.publishedAt,
         })),
       });
-      toast(`Bookmarked ${chapters.length} chapter${chapters.length === 1 ? '' : 's'}`, 'success');
     } catch (error) {
       toast(error instanceof Error ? error.message : 'Could not bookmark chapters.', 'error');
     }
   };
 
   const handleClearBookmarks = async () => {
+    setConfirmingClear(false);
+    toast('All chapter bookmarks cleared', 'success');
     try {
       await clearBookmarks.mutateAsync(panelId);
-      toast('All chapter bookmarks cleared', 'success');
     } catch (error) {
       toast(error instanceof Error ? error.message : 'Could not clear bookmarks.', 'error');
-    } finally {
-      setConfirmingClear(false);
     }
   };
 
@@ -117,12 +116,9 @@ export function ChapterBookmarkActions({
       toast('No chapters to mark read', 'info');
       return;
     }
+    toast(`Marked ${chapters.length} chapter${chapters.length === 1 ? '' : 's'} read`, 'success');
     try {
-      const result = await bulkMarkInChunks(chapters, true);
-      toast(
-        `Marked ${result.markedRead} chapter${result.markedRead === 1 ? '' : 's'} read`,
-        'success',
-      );
+      await bulkMarkInChunks(chapters, true);
     } catch (error) {
       toast(error instanceof Error ? error.message : 'Could not mark chapters read.', 'error');
     }
@@ -134,12 +130,9 @@ export function ChapterBookmarkActions({
       toast('No chapters to unmark', 'info');
       return;
     }
+    toast(`Unmarked ${chapters.length} chapter${chapters.length === 1 ? '' : 's'}`, 'success');
     try {
-      const result = await bulkMarkInChunks(chapters, false);
-      toast(
-        `Unmarked ${result.markedUnread} chapter${result.markedUnread === 1 ? '' : 's'}`,
-        'success',
-      );
+      await bulkMarkInChunks(chapters, false);
     } catch (error) {
       toast(error instanceof Error ? error.message : 'Could not unmark chapters.', 'error');
     }
@@ -151,12 +144,12 @@ export function ChapterBookmarkActions({
       toast('No previous chapters to mark read', 'info');
       return;
     }
+    toast(
+      `Marked ${markUntil.chapters.length} chapter${markUntil.chapters.length === 1 ? '' : 's'} read`,
+      'success',
+    );
     try {
-      const result = await bulkMarkInChunks(markUntil.chapters, true);
-      toast(
-        `Marked ${result.markedRead} chapter${result.markedRead === 1 ? '' : 's'} read`,
-        'success',
-      );
+      await bulkMarkInChunks(markUntil.chapters, true);
     } catch (error) {
       toast(error instanceof Error ? error.message : 'Could not mark chapters read.', 'error');
     }

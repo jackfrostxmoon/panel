@@ -680,10 +680,11 @@ const filteredAndSortedChapters = useMemo(() => {
       toast('No chapters selected', 'info');
       return;
     }
-    let total = 0;
+    toast(`Bookmarked ${batch.length} chapter${batch.length === 1 ? '' : 's'}.`, 'success');
+    exitSelectionMode();
     try {
       for (let i = 0; i < batch.length; i += BULK_CHAPTER_LIMIT) {
-        const result = await addChapterBookmarks.mutateAsync({
+        await addChapterBookmarks.mutateAsync({
           panelId: id,
           chapters: batch.slice(i, i + BULK_CHAPTER_LIMIT).map((ch) => ({
             chapterId: ch.id,
@@ -693,13 +694,7 @@ const filteredAndSortedChapters = useMemo(() => {
             publishedAt: ch.publishedAt,
           })),
         });
-        total += result.length;
       }
-      toast(
-        `Bookmarked ${total} chapter${total === 1 ? '' : 's'}.`,
-        'success',
-      );
-      exitSelectionMode();
     } catch (error) {
       toast(error instanceof Error ? error.message : 'Could not bookmark chapters.', 'error');
     }
@@ -719,22 +714,17 @@ const filteredAndSortedChapters = useMemo(() => {
       toast('No chapters selected', 'info');
       return;
     }
-    let markedRead = 0;
+    toast(`Marked ${batch.length} chapter${batch.length === 1 ? '' : 's'} read.`, 'success');
+    handleClearSelection();
     try {
       for (let i = 0; i < batch.length; i += BULK_CHAPTER_LIMIT) {
-        const result = await bulkMarkSelected.mutateAsync({
+        await bulkMarkSelected.mutateAsync({
           panelId: id,
           chapters: batch
             .slice(i, i + BULK_CHAPTER_LIMIT)
             .map((ch) => ({ chapterId: ch.id, read: true })),
         });
-        markedRead += result.markedRead;
       }
-      toast(
-        `Marked ${markedRead} chapter${markedRead === 1 ? '' : 's'} read.`,
-        'success',
-      );
-      handleClearSelection();
     } catch (error) {
       toast(error instanceof Error ? error.message : 'Could not mark chapters read.', 'error');
     }
@@ -750,22 +740,17 @@ const filteredAndSortedChapters = useMemo(() => {
       toast('No chapters selected', 'info');
       return;
     }
-    let markedUnread = 0;
+    toast(`Unmarked ${batch.length} chapter${batch.length === 1 ? '' : 's'}.`, 'success');
+    handleClearSelection();
     try {
       for (let i = 0; i < batch.length; i += BULK_CHAPTER_LIMIT) {
-        const result = await bulkMarkSelected.mutateAsync({
+        await bulkMarkSelected.mutateAsync({
           panelId: id,
           chapters: batch
             .slice(i, i + BULK_CHAPTER_LIMIT)
             .map((ch) => ({ chapterId: ch.id, read: false })),
         });
-        markedUnread += result.markedUnread;
       }
-      toast(
-        `Unmarked ${markedUnread} chapter${markedUnread === 1 ? '' : 's'}.`,
-        'success',
-      );
-      handleClearSelection();
     } catch (error) {
       toast(error instanceof Error ? error.message : 'Could not unmark chapters.', 'error');
     }
@@ -788,18 +773,19 @@ const filteredAndSortedChapters = useMemo(() => {
       if (!id) return;
       try {
         if (kind === 'read') {
+          toast('Marked read', 'success');
           await bulkMarkOne.mutateAsync({
             panelId: id,
             chapters: [{ chapterId: chapter.id, read: true }],
           });
-          toast('Marked read', 'success');
         } else if (kind === 'unread') {
+          toast('Marked unread', 'success');
           await bulkMarkOne.mutateAsync({
             panelId: id,
             chapters: [{ chapterId: chapter.id, read: false }],
           });
-          toast('Marked unread', 'success');
         } else if (kind === 'bookmark') {
+          toast('Chapter bookmarked', 'success');
           await addChapterBookmark.mutateAsync({
             panelId: id,
             chapterId: chapter.id,
@@ -808,10 +794,9 @@ const filteredAndSortedChapters = useMemo(() => {
             sourceUrl: chapter.sourceUrl,
             publishedAt: chapter.publishedAt,
           });
-          toast('Chapter bookmarked', 'success');
         } else {
-          await removeChapterBookmark.mutateAsync({ panelId: id, chapterId: chapter.id });
           toast('Chapter bookmark removed');
+          await removeChapterBookmark.mutateAsync({ panelId: id, chapterId: chapter.id });
         }
       } catch (error) {
         toast(error instanceof Error ? error.message : 'Action failed', 'error');
@@ -956,9 +941,9 @@ const filteredAndSortedChapters = useMemo(() => {
   const clearProgress = useClearProgress();
 
   const handleClearReadTracker = useCallback(async () => {
+    toast('Reading progress cleared', 'success');
     try {
       await clearProgress.mutateAsync(id);
-      toast('Reading progress cleared', 'success');
     } catch (error) {
       toast(error instanceof Error ? error.message : 'Could not clear read tracker.', 'error');
     }
@@ -989,9 +974,9 @@ const filteredAndSortedChapters = useMemo(() => {
   /** Remove this panel from the reading list (T1-5). */
   const handleReadingListRemove = useCallback(async () => {
     const m = panel.data;
+    toast(`Removed "${m?.title ?? 'Panel'}" from the reading list`);
     try {
       await removeReadingList.mutateAsync(id);
-      toast(`Removed "${m?.title ?? 'Panel'}" from the reading list`);
     } catch (error) {
       toast(error instanceof Error ? error.message : 'Could not remove from the reading list.', 'error');
     }

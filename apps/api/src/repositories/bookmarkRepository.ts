@@ -240,6 +240,22 @@ export class BookmarkRepository {
     return deleted.length > 0;
   }
 
+  /**
+   * Bulk fetch bookmarks joined with their panel rows. Folder contents used
+   * to call findById/findPanelByRowId once per item (N+1); this replaces the
+   * whole loop with one query.
+   */
+  async listWithPanelsByIds(
+    ids: readonly string[],
+  ): Promise<Array<{ bookmark: BookmarkRow; panel: PanelRow }>> {
+    if (ids.length === 0) return [];
+    return this.db
+      .select({ bookmark: bookmarks, panel: panel })
+      .from(bookmarks)
+      .innerJoin(panel, eq(bookmarks.panelId, panel.id))
+      .where(inArray(bookmarks.id, [...ids]));
+  }
+
   /** Fetch a bookmark joined with its panel row (folder contents helper). */
   async findWithPanel(id: string): Promise<{ bookmark: BookmarkRow; panel: PanelRow } | undefined> {
     const [row] = await this.db
