@@ -629,14 +629,14 @@ export function ReaderSettingsPanel({
                 }}
               />
               <p className="reader-settings__sub-hint">
-                Enter the two adjacent pages in the order they should read — e.g.
-                First 2, Second 1 shows page 2 before page 1.
+                Enter two adjacent pages — the Second page reads before the First by default (e.g.
+                First 14, Second 15 shows page 15 before page 14). Use ⇅ to flip the order.
               </p>
             </div>
             <button
               type="button"
               className="btn btn--ghost btn--sm"
-              onClick={() => setChapterPairs([...chapterPairs, [pairFirstIndex, pairSecondIndex]])}
+              onClick={() => setChapterPairs([...chapterPairs, [pairSecondIndex, pairFirstIndex]])}
               disabled={!canMergePages}
             >
               {pairOverlap
