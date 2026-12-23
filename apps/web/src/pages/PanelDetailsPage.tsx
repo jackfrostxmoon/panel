@@ -232,8 +232,10 @@ export function PanelDetailsPage() {
    * interval at enqueue time, so without this switching Off → 30s while
    * chapter 1 downloads still chains chapter 2 instantly. No-op while
    * idle; failures are swallowed inside `updateInterval` (best-effort).
+   * Performance mode pins the page width only — it never clears the
+   * user's chapter wait.
    */
-  const pacingMs = performanceMode ? 0 : downloadSettingsState.settings.chapterIntervalMs;
+  const pacingMs = downloadSettingsState.settings.chapterIntervalMs;
   const isBatchDownloading = downloader.isDownloading;
   const pushPacing = downloader.updateInterval;
   useEffect(() => {
