@@ -189,6 +189,13 @@ export function useChapterDownloader() {
 
   /** chapterId → server job. Source of truth for the poll loop. */
   const trackedRef = useRef(new Map<string, TrackedJob>());
+  /**
+   * Latest pacing explicitly requested while a batch is active. A setting
+   * change can land while enqueue POSTs are still in flight (chapters are
+   * still placeholders with no job id); remembering it lets us retarget the
+   * jobs as soon as their ids come back instead of silently dropping it.
+   */
+  const desiredIntervalRef = useRef<number | null>(null);
   /** In-flight `downloadChapters` callers waiting for their chapters. */
   const waitersRef = useRef<Waiter[]>([]);
   /** Last terminal progress per chapter — lets `downloadChapter` return
@@ -453,6 +460,7 @@ export function useChapterDownloader() {
     setFailedCount(0);
     waitersRef.current = [];
     terminalRef.current.clear();
+    desiredIntervalRef.current = null;
   }, [cancel]);
 
   /**
@@ -463,14 +471,19 @@ export function useChapterDownloader() {
    * Pending AND running rows are updated server-side and the worker
    * re-reads the fresh value before each pace. Best-effort: failures are
    * swallowed (the batch simply keeps its enqueue-time pacing).
+   *
+   * If the jobs are still being enqueued (placeholder job ids), the value
+   * is remembered and applied as soon as their ids arrive.
    */
   const updateInterval = useCallback(async (intervalMs: number) => {
+    const normalized = Math.max(0, Math.trunc(intervalMs));
+    desiredIntervalRef.current = normalized;
     const jobIds = Array.from(trackedRef.current.values())
       .map(({ jobId }) => jobId)
       .filter((id) => id.length > 0);
     if (jobIds.length === 0) return;
     try {
-      await api.setPrefetchJobsInterval(jobIds, Math.max(0, Math.trunc(intervalMs)));
+      await api.setPrefetchJobsInterval(jobIds, normalized);
     } catch {
       // Best-effort — the batch keeps its enqueue-time pacing.
     }
@@ -493,6 +506,9 @@ export function useChapterDownloader() {
       setFailedCount(0);
       setLastActivityAt(Date.now());
       setIntervalRemainingMs(null);
+      // Fresh batches start from their enqueue-time interval; any mid-run
+      // change is tracked from here on.
+      desiredIntervalRef.current = null;
       const intervalMs = Math.max(0, Math.trunc(options?.chapterIntervalMs ?? 0));
       const delayFirstMs = Math.max(0, Math.trunc(options?.delayFirstMs ?? 0));
       const pageConcurrency =
@@ -553,15 +569,28 @@ export function useChapterDownloader() {
           }
         })();
       };
+      /**
+       * Apply a mid-enqueue pacing change that arrived after a POST was
+       * already sent with the older interval. No-op when the request used
+       * the latest value already.
+       */
+      const syncNewJobIntervals = (jobIds: string[], sentIntervalMs: number) => {
+        const desired = desiredIntervalRef.current;
+        if (jobIds.length === 0 || desired === null || desired === sentIntervalMs) return;
+        void api.setPrefetchJobsInterval(jobIds, desired).catch(() => {
+          // Best-effort — the worker falls back to the enqueued interval.
+        });
+      };
 
       try {
         if (ordered.length === 1) {
           const chapter = ordered[0]!;
+          const requestIntervalMs = desiredIntervalRef.current ?? intervalMs;
           try {
             const { jobId } = await api.prefetchChapterPages(chapter.id, {
               onlyMissing: true,
               batchId,
-              intervalMs,
+              intervalMs: requestIntervalMs,
               delayMs: delayFirstMs,
               pageConcurrency,
             });
@@ -573,6 +602,7 @@ export function useChapterDownloader() {
               settleWaiters();
             } else {
               trackedRef.current.set(chapter.id, { jobId });
+              syncNewJobIntervals([jobId], requestIntervalMs);
               setActiveChapterIds(Array.from(trackedRef.current.keys()));
               void poll();
             }
@@ -592,18 +622,23 @@ export function useChapterDownloader() {
           for (let i = 0; i < ordered.length; i += BULK_CHAPTER_LIMIT) {
             if (waiter.cancelled) break;
             const chunk = ordered.slice(i, i + BULK_CHAPTER_LIMIT);
+            const requestIntervalMs = desiredIntervalRef.current ?? intervalMs;
             try {
               const { jobs } = await api.prefetchChaptersBatch(
                 chunk.map((c) => c.id),
-                { batchId, intervalMs, pageConcurrency },
+                { batchId, intervalMs: requestIntervalMs, pageConcurrency },
               );
               const newJobIds: string[] = [];
+              const attachedJobIds: string[] = [];
               const byChapter = new Map(jobs.map((j) => [j.chapterId, j.jobId]));
               for (const chapter of chunk) {
                 const jobId = byChapter.get(chapter.id);
                 if (jobId) {
                   if (waiter.cancelled) newJobIds.push(jobId);
-                  else trackedRef.current.set(chapter.id, { jobId });
+                  else {
+                    trackedRef.current.set(chapter.id, { jobId });
+                    attachedJobIds.push(jobId);
+                  }
                 } else if (!waiter.cancelled) {
                   markChapterFailed(chapter.id);
                 } else {
@@ -613,6 +648,8 @@ export function useChapterDownloader() {
               if (waiter.cancelled && newJobIds.length > 0) {
                 cancelNewJobs(newJobIds);
                 for (const chapter of chunk) trackedRef.current.delete(chapter.id);
+              } else {
+                syncNewJobIntervals(attachedJobIds, requestIntervalMs);
               }
             } catch {
               // Whole chunk POST failed (network) — mark its chapters failed

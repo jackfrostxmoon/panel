@@ -522,9 +522,12 @@ export class PrefetchJobRepository {
    * between chapters" setting mid-run: pending AND running rows adopt the
    * new `intervalMs` so the very next chapter transition honours it (the
    * worker re-reads the fresh value at pacing time instead of trusting its
-   * claim-time snapshot). Dropping back to 0 additionally releases jobs
-   * already held by an earlier wait (`runAfter` cleared) so the rest of the
-   * batch starts immediately. Returns the number of jobs updated.
+   * claim-time snapshot). Pending chapters already held by the previous
+   * interval are re-timed from the batch's last finished chapter so the
+   * next wait uses the new value instead of finishing out the old preset.
+   * Dropping back to 0 additionally releases jobs already held by an
+   * earlier wait (`runAfter` cleared) so the rest of the batch starts
+   * immediately. Returns the number of jobs updated.
    */
   async setJobsInterval(ids: readonly string[], intervalMs: number): Promise<number> {
     if (ids.length === 0) return 0;
@@ -537,6 +540,55 @@ export class PrefetchJobRepository {
       })
       .where(and(inArray(prefetchJobs.id, [...ids]), inArray(prefetchJobs.status, ['pending', 'running'])))
       .returning({ id: prefetchJobs.id });
+    if (interval > 0) {
+      // Recompute any pending holds from the batch's last finish time +
+      // the new interval. Deriving this from `finishedAt` (instead of
+      // shifting the current `runAfter` by old/new interval) stays correct
+      // even when sibling rows inherited an already-shifted timestamp.
+      const pending = await this.db
+        .select({ id: prefetchJobs.id, batchId: prefetchJobs.batchId })
+        .from(prefetchJobs)
+        .where(and(inArray(prefetchJobs.id, [...ids]), eq(prefetchJobs.status, 'pending')));
+      const batchIds = Array.from(
+        new Set(
+          pending
+            .map((row) => row.batchId)
+            .filter((batchId): batchId is string => typeof batchId === 'string' && batchId.length > 0),
+        ),
+      );
+      if (batchIds.length > 0) {
+        const finished = await this.db
+          .select({ batchId: prefetchJobs.batchId, finishedAt: prefetchJobs.finishedAt })
+          .from(prefetchJobs)
+          .where(
+            and(
+              inArray(prefetchJobs.batchId, batchIds),
+              inArray(prefetchJobs.status, ['completed', 'failed']),
+            ),
+          );
+        const latestFinishedByBatch = new Map<string, number>();
+        for (const row of finished) {
+          if (!row.batchId) continue;
+          const value: unknown = row.finishedAt;
+          const ms = value instanceof Date ? value.getTime() : typeof value === 'number' ? value : NaN;
+          if (!Number.isFinite(ms)) continue;
+          const current = latestFinishedByBatch.get(row.batchId);
+          if (current === undefined || ms > current) latestFinishedByBatch.set(row.batchId, ms);
+        }
+        const now = Date.now();
+        for (const row of pending) {
+          if (!row.batchId) continue;
+          const lastFinished = latestFinishedByBatch.get(row.batchId);
+          if (lastFinished === undefined) continue;
+          const target = lastFinished + interval;
+          const nextRunAfter = target > now ? new Date(target) : null;
+          await this.db
+            .update(prefetchJobs)
+            .set({ runAfter: nextRunAfter })
+            .where(and(eq(prefetchJobs.id, row.id), eq(prefetchJobs.status, 'pending')));
+        }
+      }
+    }
     return updated.length;
   }
 
