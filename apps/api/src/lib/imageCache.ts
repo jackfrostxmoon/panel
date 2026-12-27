@@ -193,40 +193,38 @@ export class ImageCache {
   private writesSinceEvict = 0;
 
   /**
+   * Monotonic snapshot counter for on-disk cache contents. Every mutation
+   * (write, eviction, clear, prune, optimizer swap, memory flush) bumps this
+   * and drops the size/tag memos. Memo entries are valid only while their
+   * revision matches — an unchanged cache answers repeat queries instantly
+   * instead of recounting on a short time TTL.
+   */
+  private cacheRevision = 0;
+
+  /**
    * `sizeInfo` memo: a full kind sizing walks the whole cache dir + stats
    * every file (~500ms on a warm multi-GB cache), and the home badge polls
-   * it on a timer — without a memo every poll pays the full walk. Cached
-   * per kind for SIZE_TTL_MS; overlapping callers share one in-flight walk.
-   * Explicit deletes (`clear*`/`pruneLegacy`) invalidate immediately so the
-   * cache-settings page never shows a stale post-clear total. New writes
-   * just ride the TTL (the badge undercounts for a few seconds — fine).
+   * it on a timer — without a memo every poll pays the full walk. Overlapping
+   * callers share one in-flight walk.
    */
-  private static readonly SIZE_TTL_MS = 10_000;
-  /**
-   * Performance-mode size memo: longer TTL means fewer full walks while
-   * the badge polls during bulk downloads (slightly stalers stats).
-   */
-  private static readonly PERF_SIZE_TTL_MS = 30_000;
-  private readonly sizeMemo = new Map<ImageKind, { at: number; info: ImageCacheSizeInfo }>();
+  private readonly sizeMemo = new Map<ImageKind, { revision: number; info: ImageCacheSizeInfo }>();
   private readonly sizeInflight = new Map<ImageKind, Promise<ImageCacheSizeInfo>>();
 
-  /** Drop memoized kind sizes (called after explicit deletes). */
+  /** Mark the on-disk cache contents as changed and drop cached recounts. */
   private invalidateSizeMemo(): void {
+    this.cacheRevision += 1;
     this.sizeMemo.clear();
     this.tagsMemo.clear();
-    this.tagsSizeMemo.clear();
   }
 
   /**
-   * Memo for the tag-breakdown reads (`listTags`, `sizeInfoByTagSum`):
-   * same TTL as `sizeInfo` — without it every live-refresh tick and every
-   * back-and-forth to the cache page re-pays a full walk + stat per file,
-   * which is what stalls the homepage behind the cache page on Bun's
-   * single-threaded loop. New writes ride the TTL; explicit deletes
-   * invalidate immediately via `invalidateSizeMemo`.
+   * Memo for the tag-breakdown reads (`listTags` and everything derived from
+   * it: `sizeInfoByTag`, `sizeInfoByTagSum`). All tag-size queries in the
+   * cache-settings inventory share this one snapshot per kind until a real
+   * cache mutation bumps the revision.
    */
-  private readonly tagsMemo = new Map<string, { at: number; rows: ImageCacheTagSummary[] }>();
-  private readonly tagsSizeMemo = new Map<string, { at: number; rows: ImageCacheTagSummary[] }>();
+  private readonly tagsMemo = new Map<ImageKind, { revision: number; rows: ImageCacheTagSummary[] }>();
+  private readonly tagsInflight = new Map<ImageKind, Promise<ImageCacheTagSummary[]>>();
 
   /**
    * In-memory index of every cached file's stem → relative path.
@@ -1141,6 +1139,9 @@ export class ImageCache {
       // will pick this file up naturally. (Numbered pages resolve through
       // their folder path rather than the index, so they are not tracked.)
       this.indexWrite(relPath);
+      // On-disk contents changed — drop cached sizes so the next read reflects
+      // the new file (and no longer relies on a short TTL for invalidation).
+      this.invalidateSizeMemo();
       await this.maybeEvict();
       return { url, path: finalPath, bytes: finalBytes, contentType: finalContentType };
     } finally {
@@ -1559,6 +1560,7 @@ export class ImageCache {
       // catch this anyway, but removing eagerly keeps the index
       // honest.
       this.indexRemoveMany(evicted);
+      if (evicted.length > 0) this.invalidateSizeMemo();
       await this.pruneParentsOf(evicted);
     } catch {
       // Eviction is best-effort — a transient error shouldn't fail the write.
@@ -1566,16 +1568,17 @@ export class ImageCache {
   }
 
   async sizeInfo(kind: ImageKind, signal?: AbortSignal): Promise<ImageCacheSizeInfo> {
-    const now = Date.now();
     const memo = this.sizeMemo.get(kind);
-    const ttl = this.performanceBoost ? ImageCache.PERF_SIZE_TTL_MS : ImageCache.SIZE_TTL_MS;
-    if (memo && now - memo.at < ttl) return memo.info;
+    if (memo && memo.revision === this.cacheRevision) return memo.info;
     const inflight = this.sizeInflight.get(kind);
     if (inflight) return inflight;
     signal?.throwIfAborted();
+    const revision = this.cacheRevision;
     const work = this.computeSizeInfo(kind, signal).then(
       (info) => {
-        this.sizeMemo.set(kind, { at: Date.now(), info });
+        if (this.cacheRevision === revision) {
+          this.sizeMemo.set(kind, { revision, info });
+        }
         this.sizeInflight.delete(kind);
         return info;
       },
@@ -1649,12 +1652,10 @@ export class ImageCache {
    * hash because it's not necessary for clear-by-tag — we filter by
    * prefix/suffix instead). Legacy files (no tag prefix) are skipped.
    */
-  async listTags(kind: ImageKind, signal?: AbortSignal): Promise<ImageCacheTagSummary[]> {
-    await this.ensureDirs();
-    signal?.throwIfAborted();
-    const ttl = this.performanceBoost ? ImageCache.PERF_SIZE_TTL_MS : ImageCache.SIZE_TTL_MS;
-    const memo = this.tagsMemo.get(kind);
-    if (memo && Date.now() - memo.at < ttl) return memo.rows;
+  private async computeListTags(
+    kind: ImageKind,
+    signal?: AbortSignal,
+  ): Promise<ImageCacheTagSummary[]> {
     const tagMap = new Map<string, { entryCount: number; totalBytes: number }>();
     const bucket = new Map<string, string[]>();
     for (const rel of await this.listFiles(signal)) {
@@ -1686,11 +1687,34 @@ export class ImageCache {
       }
       tagMap.set(tagHash, row);
     }
-    const rows = Array.from(tagMap.entries())
+    return Array.from(tagMap.entries())
       .map(([tag, v]) => ({ tag, ...v }))
       .sort((a, b) => b.totalBytes - a.totalBytes);
-    this.tagsMemo.set(kind, { at: Date.now(), rows });
-    return rows;
+  }
+
+  async listTags(kind: ImageKind, signal?: AbortSignal): Promise<ImageCacheTagSummary[]> {
+    await this.ensureDirs();
+    signal?.throwIfAborted();
+    const memo = this.tagsMemo.get(kind);
+    if (memo && memo.revision === this.cacheRevision) return memo.rows;
+    const inflight = this.tagsInflight.get(kind);
+    if (inflight) return inflight;
+    const revision = this.cacheRevision;
+    const work = this.computeListTags(kind, signal).then(
+      (rows) => {
+        if (this.cacheRevision === revision) {
+          this.tagsMemo.set(kind, { revision, rows });
+        }
+        this.tagsInflight.delete(kind);
+        return rows;
+      },
+      (error: unknown) => {
+        this.tagsInflight.delete(kind);
+        throw error;
+      },
+    );
+    this.tagsInflight.set(kind, work);
+    return work;
   }
 
   /** Size of every file matching the given tag (filename prefix or chapter folder). */
@@ -1702,22 +1726,18 @@ export class ImageCache {
     await this.ensureDirs();
     signal?.throwIfAborted();
     const tagHash = this.tagPrefix(kind, tag);
-    const matching: string[] = [];
-    for (const rel of await this.listFiles(signal)) {
-      const e = pathBasename(rel);
-      if (this.fileKind(rel, e) !== kind) continue;
-      if (this.attributeTagHash(kind, rel, e) !== tagHash) continue;
-      matching.push(rel);
-    }
-    return this.statSizesParallel(matching, signal);
+    const rows = await this.listTags(kind, signal);
+    const row = rows.find((entry) => entry.tag === tagHash);
+    return row
+      ? { entryCount: row.entryCount, totalBytes: row.totalBytes }
+      : { entryCount: 0, totalBytes: 0 };
   }
 
   /**
    * Size of every file matching ANY of the given provenance tags, grouped per
-   * tag. Reads the directory once (instead of one readdir per tag, which the
-   * per-panel "total" view would otherwise need) and returns one row per
-   * requested tag — tags with no cached files come back at zero so the caller
-   * can render a stable "0 B / 0 files" row instead of omitting the panel.
+   * tag, served from the shared per-kind `listTags` snapshot. Returns one row
+   * per requested tag — tags with no cached files come back at zero so the
+   * caller can render a stable "0 B / 0 files" row instead of omitting it.
    *
    * Used by the cache-settings page to show each bookmarked panel's total
    * cached footprint (cover + chapter pages) without N round-trips.
@@ -1729,46 +1749,21 @@ export class ImageCache {
   ): Promise<ImageCacheTagSummary[]> {
     await this.ensureDirs();
     signal?.throwIfAborted();
-    const ttl = this.performanceBoost ? ImageCache.PERF_SIZE_TTL_MS : ImageCache.SIZE_TTL_MS;
-    const memoKey = `${kind}:${[...tags].sort().join(',')}`;
-    const memo = this.tagsSizeMemo.get(memoKey);
-    if (memo && Date.now() - memo.at < ttl) return memo.rows;
     const wanted = new Set(tags.map((t) => this.tagPrefix(kind, t)));
     const result = new Map<string, ImageCacheTagSummary>();
-    const bucket = new Map<string, string[]>();
     for (const tag of tags) {
       const hash = this.tagPrefix(kind, tag);
       result.set(hash, { tag: hash, entryCount: 0, totalBytes: 0 });
-      bucket.set(hash, []);
     }
-    for (const rel of await this.listFiles(signal)) {
-      const e = pathBasename(rel);
-      if (this.fileKind(rel, e) !== kind) continue;
-      // Tag hash from the filename prefix, or from the chapter folder
-      // suffix for numbered pages. Legacy files (no tag hash anywhere)
-      // are skipped so they don't pollute the per-tag breakdown.
-      const tagHash = this.attributeTagHash(kind, rel, e);
-      if (!tagHash || !wanted.has(tagHash)) continue;
-      bucket.get(tagHash)!.push(rel);
+    const all = await this.listTags(kind, signal);
+    for (const row of all) {
+      if (!wanted.has(row.tag)) continue;
+      const target = result.get(row.tag);
+      if (!target) continue;
+      target.entryCount = row.entryCount;
+      target.totalBytes = row.totalBytes;
     }
-    const C = ImageCache.BULK_CONCURRENCY;
-    for (const [hash, rels] of bucket) {
-      signal?.throwIfAborted();
-      const row = result.get(hash)!;
-      for (let i = 0; i < rels.length; i += C) {
-        signal?.throwIfAborted();
-        const sizes = await Promise.allSettled(rels.slice(i, i + C).map((rel) => stat(join(this.deps.dir, rel))));
-        for (const r of sizes) {
-          if (r.status === 'fulfilled') {
-            row.entryCount += 1;
-            row.totalBytes += r.value.size;
-          }
-        }
-      }
-    }
-    const rows = Array.from(result.values());
-    this.tagsSizeMemo.set(memoKey, { at: Date.now(), rows });
-    return rows;
+    return Array.from(result.values());
   }
 
   async clear(kind: ImageKind): Promise<ImageCacheSizeInfo> {
@@ -1894,8 +1889,8 @@ export class ImageCache {
     this.indexStems = null;
     this.legacyIndex = null;
     this.coverTagIndex = null;
-    this.sizeMemo.clear();
     this.sizeInflight.clear();
+    this.tagsInflight.clear();
     this.folderCache.clear();
     this.invalidateSizeMemo();
     // Drop in-flight upstream fetch promises and queued waiters so the

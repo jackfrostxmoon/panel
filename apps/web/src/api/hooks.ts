@@ -1946,6 +1946,47 @@ export function useImageCacheTags(kind: 'cover' | 'chapter') {
 }
 
 /**
+ * Last inventory size snapshot, persisted across full page reloads so the
+ * cache-settings "Your panel" list shows its previous counts immediately
+ * instead of flashing every title as uncached while the server revalidates.
+ * The server returns the same snapshot instantly unless the on-disk cache
+ * changed, so the background revalidation is cheap and corrects any staleness.
+ */
+const INVENTORY_SIZES_STORAGE_KEY = 'panel-cache:inventory-sizes:v1';
+
+function loadCachedInventorySizes(): ImageCacheTagSummary[] | undefined {
+  try {
+    const raw = window.localStorage.getItem(INVENTORY_SIZES_STORAGE_KEY);
+    if (!raw) return undefined;
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return undefined;
+    const rows = parsed.filter((row): row is ImageCacheTagSummary => {
+      if (!row || typeof row !== 'object') return false;
+      const candidate = row as Record<string, unknown>;
+      return (
+        typeof candidate.tag === 'string' &&
+        typeof candidate.entryCount === 'number' &&
+        Number.isFinite(candidate.entryCount) &&
+        typeof candidate.totalBytes === 'number' &&
+        Number.isFinite(candidate.totalBytes)
+      );
+    });
+    return rows.length > 0 ? rows : undefined;
+  } catch {
+    // Storage unavailable / corrupt snapshot — fall back to a fresh fetch.
+    return undefined;
+  }
+}
+
+function saveCachedInventorySizes(rows: readonly ImageCacheTagSummary[]): void {
+  try {
+    window.localStorage.setItem(INVENTORY_SIZES_STORAGE_KEY, JSON.stringify(rows));
+  } catch {
+    // Best-effort: storage may be full/blocked; the live query still works.
+  }
+}
+
+/**
  * Total cached footprint (cover + chapter pages merged) for a set of panel,
  * in a single round-trip. Panel ids are sent as-is (covers are tagged with
  * the panel id); the global list of cached chapter ids is sent alongside so
@@ -1960,13 +2001,20 @@ export function useImageCacheTagsSize(
   panelIds: readonly string[],
   chapterTags: readonly string[] = [],
 ) {
-  return useQuery<ImageCacheTagSummary[], ApiClientError>({
+  const query = useQuery<ImageCacheTagSummary[], ApiClientError>({
     queryKey: queryKeys.imageCacheTagsSize(panelIds, chapterTags),
     queryFn: async ({ signal }) =>
       (await api.getImageCacheTagsSize(panelIds, chapterTags, signal)).sizes,
     enabled: panelIds.length > 0,
     staleTime: 2_000,
+    placeholderData: (previous) => previous ?? loadCachedInventorySizes(),
   });
+
+  useEffect(() => {
+    if (query.data) saveCachedInventorySizes(query.data);
+  }, [query.data]);
+
+  return query;
 }
 
 /**
