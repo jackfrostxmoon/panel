@@ -22,8 +22,19 @@ export function openDatabase(dbFile: string): BunDatabase {
   }
   const client = new BunDatabase(dbFile, { create: true });
   client.run('PRAGMA journal_mode = WAL;');
+  // WAL makes NORMAL crash-safe against process crashes (only a power loss
+  // can lose the last transaction) while avoiding an fsync per commit.
+  client.run('PRAGMA synchronous = NORMAL;');
   client.run('PRAGMA busy_timeout = 5000;');
   client.run('PRAGMA foreign_keys = ON;');
+  // 64 MB page cache (negative = KiB) instead of the ~2 MB default, plus
+  // memory-backed temp sorts/window functions and memory-mapped reads for
+  // the multi-hundred-MB metadata cache.
+  client.run('PRAGMA cache_size = -65536;');
+  client.run('PRAGMA temp_store = MEMORY;');
+  client.run('PRAGMA mmap_size = 268435456;');
+  // Refresh planner stats (cheap; a no-op when the schema/stats are current).
+  client.run('PRAGMA optimize;');
   return client;
 }
 

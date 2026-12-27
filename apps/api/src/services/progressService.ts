@@ -178,7 +178,7 @@ export class ProgressService {
     const panelRow = await this.panelCache.findPanelByGlobalId(globalPanelId);
     if (!panelRow) return { markedRead: 0, markedUnread: 0 };
 
-    const resolved: Array<{ chapterRowId: string; read: boolean }> = [];
+    const validEntries: Array<{ chapterId: string; read: boolean }> = [];
     for (const entry of chapters) {
       const chapterParsed = parseGlobalId(entry.chapterId);
       if (!chapterParsed) {
@@ -189,9 +189,19 @@ export class ProgressService {
           read: entry.read,
         });
       }
-      const chapterRow = await this.panelCache.findChapterByGlobalId(entry.chapterId);
-      if (!chapterRow) continue; // unknown chapter — skip rather than error
-      resolved.push({ chapterRowId: chapterRow.id, read: entry.read });
+      validEntries.push({ chapterId: entry.chapterId, read: entry.read });
+    }
+
+    // Resolve every chapter global id in one batched query instead of one
+    // lookup per chapter (marking 200 chapters used to be 200 round-trips).
+    const rowIdByGlobalId = await this.panelCache.findChapterRowIdsByGlobalIds(
+      validEntries.map((entry) => entry.chapterId),
+    );
+    const resolved: Array<{ chapterRowId: string; read: boolean }> = [];
+    for (const entry of validEntries) {
+      const chapterRowId = rowIdByGlobalId.get(entry.chapterId);
+      if (!chapterRowId) continue; // unknown chapter — skip rather than error
+      resolved.push({ chapterRowId, read: entry.read });
     }
 
     if (resolved.length === 0) return { markedRead: 0, markedUnread: 0 };

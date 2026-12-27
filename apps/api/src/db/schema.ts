@@ -119,7 +119,12 @@ export const bookmarks = sqliteTable(
       .notNull()
       .$defaultFn(() => new Date()),
   },
-  (t) => [uniqueIndex('bookmarks_panel_id_key').on(t.panelId)],
+  (t) => [
+    uniqueIndex('bookmarks_panel_id_key').on(t.panelId),
+    // Covers the bookmarks list's default "recently updated first" ordering
+    // without a full table scan + temp B-tree sort.
+    index('bookmarks_updated_at_idx').on(t.updatedAt),
+  ],
 );
 
 /**

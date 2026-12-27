@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import type { Database } from '../db/client.js';
 import { chapters, panel, readingProgress, type ReadingProgressRow } from '../db/schema.js';
@@ -119,31 +120,73 @@ export class ProgressRepository {
     panelRowId: string,
     chapterRowIds: Array<{ chapterRowId: string; read: boolean }>,
   ): Promise<{ markedRead: number; markedUnread: number }> {
+    if (chapterRowIds.length === 0) return { markedRead: 0, markedUnread: 0 };
+
+    // Dedupe by chapter (last state wins) so one multi-row upsert can't touch
+    // the same conflict target twice.
+    const stateByChapter = new Map<string, boolean>();
+    for (const { chapterRowId, read } of chapterRowIds) {
+      stateByChapter.set(chapterRowId, read);
+    }
+    const readIds: string[] = [];
+    const unreadIds: string[] = [];
+    for (const [chapterRowId, read] of stateByChapter) {
+      (read ? readIds : unreadIds).push(chapterRowId);
+    }
+
     let markedRead = 0;
     let markedUnread = 0;
-    for (const { chapterRowId, read } of chapterRowIds) {
-      if (!read) {
+    const now = new Date();
+    // Explicit transaction: bun-sqlite transactions are synchronous, so the
+    // async drizzle calls are bracketed by BEGIN/COMMIT instead of nested.
+    // One commit for the whole batch instead of one per chapter.
+    this.db.$client.exec('BEGIN');
+    try {
+      // SQLite caps bound parameters per statement; chunk well below both
+      // the legacy 999 limit and the modern 32766 one.
+      const DELETE_CHUNK = 400;
+      for (let i = 0; i < unreadIds.length; i += DELETE_CHUNK) {
+        const chunk = unreadIds.slice(i, i + DELETE_CHUNK);
         const deleted = await this.db
           .delete(readingProgress)
           .where(
             and(
               eq(readingProgress.panelId, panelRowId),
-              eq(readingProgress.chapterId, chapterRowId),
+              inArray(readingProgress.chapterId, chunk),
             ),
           )
           .returning({ id: readingProgress.id });
-        if (deleted.length > 0) markedUnread++;
-      } else {
-        const [row] = await this.db
+        markedUnread += deleted.length;
+      }
+
+      const UPSERT_CHUNK = 100;
+      for (let i = 0; i < readIds.length; i += UPSERT_CHUNK) {
+        const chunk = readIds.slice(i, i + UPSERT_CHUNK);
+        const rows = await this.db
           .insert(readingProgress)
-          .values({ panelId: panelRowId, chapterId: chapterRowId, updatedAt: new Date() })
+          .values(
+            chunk.map((chapterId) => ({
+              id: randomUUID(),
+              panelId: panelRowId,
+              chapterId,
+              updatedAt: now,
+            })),
+          )
           .onConflictDoUpdate({
             target: [readingProgress.panelId, readingProgress.chapterId],
-            set: { updatedAt: new Date() },
+            set: { updatedAt: now },
           })
-          .returning();
-        if (row) markedRead++;
+          .returning({ id: readingProgress.id });
+        markedRead += rows.length;
       }
+      this.db.$client.exec('COMMIT');
+    } catch (error) {
+      try {
+        this.db.$client.exec('ROLLBACK');
+      } catch {
+        // Already rolled back / no transaction — surface the original error.
+      }
+      throw error;
     }
     return { markedRead, markedUnread };
   }

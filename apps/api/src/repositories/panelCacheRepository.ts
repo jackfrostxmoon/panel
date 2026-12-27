@@ -1,4 +1,5 @@
-import { and, eq, inArray } from 'drizzle-orm';
+import { randomUUID } from 'node:crypto';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import type { Database } from '../db/client.js';
 import type { CreditKind, PanelPage, PanelStatus, PanelSummary, SourceSearchResult } from '@panel/shared';
 import { parseGlobalId, splitNativeChapterId } from '@panel/shared';
@@ -119,9 +120,10 @@ export class PanelCacheRepository {
   }
 
   /**
-   * Bulk chapter persist in ONE transaction (one commit instead of N).
-   * Used by the detail background writer so a 500-chapter list doesn't pay
-   * 1000 sequential round-trips + commits on (or behind) the request path.
+   * Bulk chapter persist in ONE transaction (one commit instead of N), using
+   * batched lookups and multi-row upserts instead of 2–3 statements per row.
+   * Used by the detail writer so a 500-chapter list doesn't pay ~1,500
+   * sequential round-trips on (or behind) the request path.
    * Best-effort like the single-row form — callers swallow errors.
    *
    * NOTE: the bun-sqlite driver runs `db.transaction()` callbacks
@@ -131,10 +133,114 @@ export class PanelCacheRepository {
    */
   async upsertChapters(panelRowId: string, items: readonly UpsertChapterData[]): Promise<void> {
     if (items.length === 0) return;
+    // Dedupe by globalId (last wins, matching sequential upserts).
+    const byGlobalIdInput = new Map<string, UpsertChapterData>();
+    for (const item of items) byGlobalIdInput.set(item.globalId, item);
+    const all = [...byGlobalIdInput.values()];
+    const now = new Date();
+
     this.db.$client.exec('BEGIN');
     try {
-      for (const data of items) {
-        await this.upsertChapterWith(this.db, panelRowId, data);
+      // Preload existing rows for this panel (the common case) plus any
+      // global-id matches outside it (rare legacy rows).
+      const existingByGlobal = new Map<string, ChapterRow>();
+      const existingBySource = new Map<string, ChapterRow>();
+      const remember = (row: ChapterRow): void => {
+        existingByGlobal.set(row.globalId, row);
+        existingBySource.set(`${row.source}\u0000${row.sourceId}`, row);
+      };
+      const panelRows = await this.db
+        .select()
+        .from(chapters)
+        .where(eq(chapters.panelId, panelRowId));
+      for (const row of panelRows) remember(row);
+      const missingGlobalIds = all
+        .map((item) => item.globalId)
+        .filter((id) => !existingByGlobal.has(id));
+      for (let i = 0; i < missingGlobalIds.length; i += 400) {
+        const chunk = missingGlobalIds.slice(i, i + 400);
+        const rows = await this.db
+          .select()
+          .from(chapters)
+          .where(inArray(chapters.globalId, chunk));
+        for (const row of rows) remember(row);
+      }
+      // Empty incoming sourceUrl preserves a stored URL by (source, sourceId),
+      // mirroring the single-row upsert fallback.
+      const needSourcePair = all.filter(
+        (item) => !item.sourceUrl && !existingByGlobal.has(item.globalId),
+      );
+      if (needSourcePair.length > 0) {
+        const sources = [...new Set(needSourcePair.map((item) => item.source))];
+        const sourceIds = [...new Set(needSourcePair.map((item) => item.sourceId))];
+        for (let i = 0; i < sourceIds.length; i += 400) {
+          const chunk = sourceIds.slice(i, i + 400);
+          const rows = await this.db
+            .select()
+            .from(chapters)
+            .where(and(inArray(chapters.source, sources), inArray(chapters.sourceId, chunk)));
+          for (const row of rows) remember(row);
+        }
+      }
+
+      const staleUpdates: Array<{ row: ChapterRow; data: UpsertChapterData }> = [];
+      const inserts: Array<typeof chapters.$inferInsert> = [];
+      for (const data of all) {
+        const byGlobal = existingByGlobal.get(data.globalId);
+        // Rows written under an older bug carry a stale sourceId — fix those
+        // in place by id, exactly like the single-row path.
+        if (byGlobal && byGlobal.sourceId !== data.sourceId) {
+          staleUpdates.push({ row: byGlobal, data });
+          continue;
+        }
+        const existingSource = existingBySource.get(`${data.source}\u0000${data.sourceId}`);
+        const sourceUrl = data.sourceUrl || byGlobal?.sourceUrl || existingSource?.sourceUrl || '';
+        inserts.push({
+          id: randomUUID(),
+          panelId: panelRowId,
+          source: data.source,
+          sourceId: data.sourceId,
+          globalId: data.globalId,
+          title: data.title,
+          chapterNumber: data.chapterNumber ?? null,
+          sourceUrl,
+          publishedAt: data.publishedAt ?? null,
+          cachedAt: now,
+          createdAt: now,
+        });
+      }
+
+      for (const { row, data } of staleUpdates) {
+        const sourceUrl = data.sourceUrl || row.sourceUrl;
+        await this.db
+          .update(chapters)
+          .set({
+            sourceId: data.sourceId,
+            title: data.title,
+            chapterNumber: data.chapterNumber ?? null,
+            sourceUrl,
+            cachedAt: now,
+          })
+          .where(eq(chapters.id, row.id));
+      }
+
+      // 11 columns/row × 80 = 880 bind parameters — below even the legacy
+      // SQLite 999-variable cap.
+      const UPSERT_CHUNK = 80;
+      for (let i = 0; i < inserts.length; i += UPSERT_CHUNK) {
+        const chunk = inserts.slice(i, i + UPSERT_CHUNK);
+        await this.db
+          .insert(chapters)
+          .values(chunk)
+          .onConflictDoUpdate({
+            target: [chapters.source, chapters.sourceId],
+            set: {
+              title: sql`excluded.title`,
+              chapterNumber: sql`excluded.chapter_number`,
+              sourceUrl: sql`excluded.source_url`,
+              cachedAt: sql`excluded.cached_at`,
+            },
+          });
       }
       this.db.$client.exec('COMMIT');
     } catch (error) {
@@ -375,12 +481,28 @@ export class PanelCacheRepository {
     return row;
   }
 
-  async findChapterByGlobalId(globalId: string): Promise<ChapterRow | undefined> {    const [row] = await this.db
+  async findChapterByGlobalId(globalId: string): Promise<ChapterRow | undefined> {
+    const [row] = await this.db
       .select()
       .from(chapters)
       .where(eq(chapters.globalId, globalId))
       .limit(1);
     return row;
+  }
+
+  /** Resolve many chapter global ids to row ids in one batched lookup. */
+  async findChapterRowIdsByGlobalIds(globalIds: readonly string[]): Promise<Map<string, string>> {
+    const map = new Map<string, string>();
+    if (globalIds.length === 0) return map;
+    for (let i = 0; i < globalIds.length; i += 400) {
+      const chunk = globalIds.slice(i, i + 400);
+      const rows = await this.db
+        .select({ id: chapters.id, globalId: chapters.globalId })
+        .from(chapters)
+        .where(inArray(chapters.globalId, chunk));
+      for (const row of rows) map.set(row.globalId, row.id);
+    }
+    return map;
   }
 
   /** Look up a chapter row by its internal uuid (handy when joining from a
@@ -490,14 +612,14 @@ export class PanelCacheRepository {
   }
 
   async findChapterPagesByChapterGlobalId(globalChapterId: string) {
-    const chapterRow = await this.findChapterByGlobalId(globalChapterId);
-    if (!chapterRow) return undefined;
+    // One join instead of a chapter lookup + a second chapter_pages query.
     const [row] = await this.db
-      .select()
+      .select({ chapterPages })
       .from(chapterPages)
-      .where(eq(chapterPages.chapterId, chapterRow.id))
+      .innerJoin(chapters, eq(chapterPages.chapterId, chapters.id))
+      .where(eq(chapters.globalId, globalChapterId))
       .limit(1);
-    return row;
+    return row?.chapterPages;
   }
 
   async upsertList(
@@ -525,9 +647,14 @@ export class PanelCacheRepository {
     key: string,
     source: string,
     page: number,
-  ): Promise<ListCacheRow | undefined> {
+  ): Promise<Pick<ListCacheRow, 'results' | 'page' | 'hasMore'> | undefined> {
+    // Only the payload columns callers actually read — skip id/kind/key/source.
     const [row] = await this.db
-      .select()
+      .select({
+        results: listCache.results,
+        page: listCache.page,
+        hasMore: listCache.hasMore,
+      })
       .from(listCache)
       .where(
         and(
