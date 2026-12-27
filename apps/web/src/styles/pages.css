@@ -4809,6 +4809,47 @@ a.genre-chip {
   font-size: var(--font-size-sm);
 }
 
+.sources-page__stale {
+  color: var(--warning);
+  font-weight: var(--font-weight-medium);
+}
+
+/* Sticky batch-benchmark progress strip below the header. */
+.sources-page__progress {
+  position: sticky;
+  top: calc(var(--header-height) + var(--space-2));
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin: 0 0 var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--accent);
+  border-radius: var(--radius-md);
+  color: var(--text-soft);
+  font-size: var(--font-size-sm);
+  box-shadow: var(--shadow-sm);
+}
+
+/* Inline confirmation bar after a successful order/visibility save. */
+.sources-page__saved {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin: 0 0 var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--success);
+  border-radius: var(--radius-md);
+  color: var(--text-soft);
+  font-size: var(--font-size-sm);
+}
+
 .sources-list {
   list-style: none;
   margin: 0;
@@ -4898,6 +4939,15 @@ a.genre-chip {
 .sources-row--drop {
   border-style: dashed;
   border-color: var(--accent, #e5484d);
+}
+
+/* Active/queued row markers during a sequential benchmark run. */
+.sources-row--probing {
+  border-color: var(--accent, #e5484d);
+}
+
+.sources-row--queued {
+  opacity: 0.72;
 }
 
 .sources-row__head .sources-row__title {

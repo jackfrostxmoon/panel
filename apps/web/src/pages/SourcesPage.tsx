@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
+import type { SourceOrderSettings } from '@panel/shared';
 import type { SourceBenchmarkResult } from '../api/client';
 import { useBenchmarkSources, useSaveSourceOrder, useSourceImageHealth, useSourceOrder } from '../api/hooks';
 import { LogPanel } from '../components/LogPanel';
@@ -9,6 +10,11 @@ import { IconArrowLeft } from '../components/icons';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import { log as rootLog } from '../lib/logger';
 import { SOURCE_OPTIONS, effectiveHiddenSources, formatRelativeTime } from '../utils/format';
+import {
+  isBenchmarkStale,
+  loadBenchmarkState,
+  saveBenchmarkState,
+} from '../utils/sourceBenchmark';
 
 /** Page-scoped log. Every trace line on this page carries this scope. */
 const pageLog = rootLog.child('sources');
@@ -19,6 +25,23 @@ const pageLog = rootLog.child('sources');
  * transient blip must not flag a source, but repeated failures do.
  */
 const IMAGE_ERROR_THRESHOLD = 3;
+
+/** Per-row phase while a benchmark run is in flight. */
+type RowProbeState = 'active' | 'queued' | 'done';
+
+/** Header progress line shown while a batch run is probing. */
+interface RunProgress {
+  current: number;
+  total: number;
+  activeLabel: string;
+}
+
+/** Inline confirmation bar shown after a successful order/visibility save. */
+interface SaveNotice {
+  kind: 'order' | 'visibility';
+  message: string;
+  snapshot: SourceOrderSettings;
+}
 
 /**
  * Sources: per-source health + on-demand live benchmark. The passive table
@@ -34,15 +57,35 @@ export function SourcesPage() {
   const benchmark = useBenchmarkSources();
   const [logPanelOpen, setLogPanelOpen] = useState(false);
   const [mountedAt] = useState(() => Date.now());
-  const [results, setResults] = useState<Record<string, SourceBenchmarkResult>>({});
-  const [checkedAt, setCheckedAt] = useState<string | null>(null);
+  const [initialBenchmark] = useState(loadBenchmarkState);
+  const [results, setResults] = useState<Record<string, SourceBenchmarkResult>>(
+    initialBenchmark.results,
+  );
+  const [checkedAt, setCheckedAt] = useState<string | null>(initialBenchmark.checkedAt);
+  // Latest merged results for async loops and persistence (state closures lag
+  // across awaits in the sequential run).
+  const resultsRef = useRef(initialBenchmark.results);
   /**
    * True for the whole sequential run. The mutation's `isPending` alone
    * can't guard it — it flickers false in the gap between one source's
    * request settling and the next starting, inviting a double run.
    */
   const [running, setRunning] = useState(false);
+  const [activeSource, setActiveSource] = useState<string | null>(null);
+  const [probeStates, setProbeStates] = useState<Record<string, RowProbeState>>({});
+  const [progress, setProgress] = useState<RunProgress | null>(null);
+  const [stopping, setStopping] = useState(false);
+  const stopRequested = useRef(false);
   const probing = benchmark.isPending || running;
+  // Re-render periodically so the "stale" flag appears without user input.
+  const [clock, setClock] = useState(() => Date.now());
+  useEffect(() => {
+    if (!checkedAt) return;
+    const timer = window.setInterval(() => setClock(Date.now()), 60_000);
+    return () => window.clearInterval(timer);
+  }, [checkedAt]);
+  const benchmarkStale = isBenchmarkStale(checkedAt, clock);
+  const benchmarkAge = checkedAt ? formatRelativeTime(checkedAt) : '';
 
   /**
    * Display order editor. The saved order (pending mutation wins so rows
@@ -55,6 +98,7 @@ export function SourcesPage() {
   const saveSourceOrder = useSaveSourceOrder();
   const [orderError, setOrderError] = useState<string | null>(null);
   const [visibilityError, setVisibilityError] = useState<string | null>(null);
+  const [saveNotice, setSaveNotice] = useState<SaveNotice | null>(null);
   const [dragOverName, setDragOverName] = useState<string | null>(null);
   const dragName = useRef<string | null>(null);
   const savedOrder = sourceOrderQuery.data?.order ?? [];
@@ -111,12 +155,12 @@ export function SourcesPage() {
       ok: data.results.filter((r) => r.ok).length,
       down: data.results.filter((r) => !r.ok).map((r) => r.name),
     });
+    const nextResults = { ...resultsRef.current };
+    for (const row of data.results) nextResults[row.name] = row;
+    resultsRef.current = nextResults;
     setCheckedAt(data.checkedAt);
-    setResults((prev) => {
-      const next = { ...prev };
-      for (const row of data.results) next[row.name] = row;
-      return next;
-    });
+    setResults(nextResults);
+    saveBenchmarkState({ checkedAt: data.checkedAt, results: nextResults });
   }
 
   async function runAll() {
@@ -130,17 +174,41 @@ export function SourcesPage() {
       });
       return;
     }
-    const plan = orderedSources.map((s) => s.name);
+    // Disabled sources are skipped client-side: never spend a live probe on
+    // a source the user has switched off.
+    const enabledSources = orderedSources.filter((s) => s.enabled);
+    if (enabledSources.length === 0) {
+      pageLog.warn('run rejected', {
+        reason: 'no enabled sources to probe',
+        probing,
+        sourceCount: orderedSources.length,
+      });
+      return;
+    }
+    const plan = enabledSources.map((s) => s.name);
+    const firstSource = enabledSources[0];
     const runStartedAt = performance.now();
     pageLog.info('benchmark run start', {
       total: plan.length,
       // The order the probes fire in — this is the arrangement the user set.
       plan,
-      enabled: orderedSources.filter((s) => s.enabled).map((s) => s.name),
+      enabled: plan,
       disabled: orderedSources.filter((s) => !s.enabled).map((s) => s.name),
       reRun: hasResults,
     });
+    stopRequested.current = false;
+    setStopping(false);
     setRunning(true);
+    setProbeStates(
+      Object.fromEntries(plan.map((name, i) => [name, i === 0 ? 'active' : 'queued'])),
+    );
+    setActiveSource(plan[0] ?? null);
+    setProgress(
+      firstSource
+        ? { current: 1, total: plan.length, activeLabel: firstSource.label }
+        : null,
+    );
+    let completed = 0;
     try {
       // One source at a time: a single fan-out request puts the slowest
       // source's wall time (plus the upstream thundering herd) on one HTTP
@@ -150,7 +218,20 @@ export function SourcesPage() {
       //
       // Probed in the displayed order, so the run follows the arrangement
       // the user set with the grip/↑↓ (rows paint top-down in probe order).
-      for (const [index, source] of orderedSources.entries()) {
+      for (const [index, source] of enabledSources.entries()) {
+        // Stop is checked at loop boundaries: the in-flight probe always
+        // settles first so already-collected results stay valid.
+        if (stopRequested.current) {
+          pageLog.info('benchmark run stopped', {
+            completed,
+            total: plan.length,
+            remaining: plan.slice(index),
+          });
+          break;
+        }
+        setActiveSource(source.name);
+        setProbeStates((prev) => ({ ...prev, [source.name]: 'active' }));
+        setProgress({ current: index + 1, total: plan.length, activeLabel: source.label });
         const probeStartedAt = performance.now();
         pageLog.debug('probe start', {
           index: index + 1,
@@ -193,21 +274,42 @@ export function SourcesPage() {
             ],
           });
         }
+        completed += 1;
+        setProbeStates((prev) => ({ ...prev, [source.name]: 'done' }));
       }
-      const latencies = orderedSources
-        .map((s) => results[s.name]?.latencyMs)
+      const currentResults = resultsRef.current;
+      const latencies = enabledSources
+        .map((s) => currentResults[s.name]?.latencyMs)
         .filter((ms): ms is number => ms !== null && ms !== undefined);
       pageLog.info('benchmark run finished', {
         total: plan.length,
         durationMs: Math.round(performance.now() - runStartedAt),
-        ok: plan.filter((name) => results[name]?.ok).length,
-        down: plan.filter((name) => results[name] && !results[name]?.ok),
+        ok: plan.filter((name) => currentResults[name]?.ok).length,
+        down: plan.filter((name) => currentResults[name] && !currentResults[name]?.ok),
         slowest: latencies.length > 0 ? Math.max(...latencies) : null,
+        stopped: stopRequested.current,
       });
     } finally {
+      stopRequested.current = false;
       setRunning(false);
+      setStopping(false);
+      setActiveSource(null);
+      setProbeStates({});
+      setProgress(null);
       pageLog.debug('running flag cleared');
     }
+  }
+
+  /** Cancel the remaining probes of a batch run after the current one settles. */
+  function stopBenchmark() {
+    if (!running || stopping) return;
+    stopRequested.current = true;
+    setStopping(true);
+    pageLog.info('benchmark stop requested', {
+      active: activeSource,
+      current: progress?.current ?? null,
+      total: progress?.total ?? null,
+    });
   }
 
   async function retryOne(name: string) {
@@ -217,6 +319,8 @@ export function SourcesPage() {
     }
     const startedAt = performance.now();
     pageLog.info('single-source probe', { source: name });
+    setActiveSource(name);
+    setProbeStates({ [name]: 'active' });
     try {
       absorb(await benchmark.mutateAsync(name));
       pageLog.info('single-source probe finished', {
@@ -232,11 +336,19 @@ export function SourcesPage() {
         message: error instanceof Error ? error.message : String(error),
       });
       throw error;
+    } finally {
+      setActiveSource(null);
+      setProbeStates({});
     }
   }
 
-  function persistOrder(next: string[]) {
+  function persistOrder(next: string[], successMessage = 'Source order saved') {
     setOrderError(null);
+    setSaveNotice(null);
+    const previous: SourceOrderSettings = {
+      order: [...effectiveOrder],
+      hidden: [...effectiveHiddenList],
+    };
     pageLog.debug('persist order', {
       next,
       changed: next.join(',') !== effectiveOrder.join(','),
@@ -251,6 +363,7 @@ export function SourcesPage() {
         },
         onSuccess: (saved) => {
           pageLog.debug('persist order settled', { requested: next, saved: saved.order });
+          setSaveNotice({ kind: 'order', message: successMessage, snapshot: previous });
         },
       },
     );
@@ -263,6 +376,11 @@ export function SourcesPage() {
       return;
     }
     setVisibilityError(null);
+    setSaveNotice(null);
+    const previous: SourceOrderSettings = {
+      order: [...effectiveOrder],
+      hidden: [...effectiveHiddenList],
+    };
     const next = visible
       ? effectiveHiddenList.filter((code) => code !== name)
       : [...effectiveHiddenList, name];
@@ -277,6 +395,61 @@ export function SourcesPage() {
         },
         onSuccess: (saved) => {
           pageLog.debug('persist visibility settled', { requested: next, saved: saved.hidden });
+          setSaveNotice({ kind: 'visibility', message: 'Source visibility saved', snapshot: previous });
+        },
+      },
+    );
+  }
+
+  /** Show every source again (hidden: []), preserving the saved order. */
+  function showAllVisible() {
+    if (saveSourceOrder.isPending) {
+      pageLog.warn('show all ignored — a save is still in flight');
+      return;
+    }
+    if (effectiveHidden.size === 0) return;
+    setVisibilityError(null);
+    setSaveNotice(null);
+    const previous: SourceOrderSettings = {
+      order: [...effectiveOrder],
+      hidden: [...effectiveHiddenList],
+    };
+    pageLog.debug('persist visibility', { source: '(all)', visible: true, next: [] });
+    saveSourceOrder.mutate(
+      { order: [...effectiveOrder], hidden: [] },
+      {
+        onError: (error) => {
+          const message = error instanceof Error ? error.message : 'Could not save source visibility.';
+          pageLog.error('persist visibility failed', { next: [], message });
+          setVisibilityError(message);
+        },
+        onSuccess: (saved) => {
+          pageLog.debug('persist visibility settled', { requested: [], saved: saved.hidden });
+          setSaveNotice({ kind: 'visibility', message: 'All sources shown', snapshot: previous });
+        },
+      },
+    );
+  }
+
+  /** Restore the {order, hidden} snapshot captured before the last save. */
+  function undoLastSave() {
+    if (!saveNotice || saveSourceOrder.isPending || probing) return;
+    const { kind, snapshot } = saveNotice;
+    setOrderError(null);
+    setVisibilityError(null);
+    pageLog.debug('undo save', { kind, order: snapshot.order, hidden: snapshot.hidden });
+    saveSourceOrder.mutate(
+      { order: [...snapshot.order], hidden: [...snapshot.hidden] },
+      {
+        onError: (error) => {
+          const message = error instanceof Error ? error.message : 'Could not save source changes.';
+          pageLog.error('undo save failed', { kind, message });
+          if (kind === 'visibility') setVisibilityError(message);
+          else setOrderError(message);
+        },
+        onSuccess: (saved) => {
+          pageLog.debug('undo save settled', { kind, order: saved.order, hidden: saved.hidden });
+          setSaveNotice(null);
         },
       },
     );
@@ -307,8 +480,13 @@ export function SourcesPage() {
     const from = dragName.current;
     dragName.current = null;
     setDragOverName(null);
-    if (!from || from === name || saveSourceOrder.isPending) {
-      pageLog.debug('drop ignored', { dragged: from, target: name, saving: saveSourceOrder.isPending });
+    if (!from || from === name || saveSourceOrder.isPending || probing) {
+      pageLog.debug('drop ignored', {
+        dragged: from,
+        target: name,
+        saving: saveSourceOrder.isPending,
+        probing,
+      });
       return;
     }
     const codes = orderedSources.map((s) => s.name);
@@ -447,11 +625,20 @@ export function SourcesPage() {
           <button
             type="button"
             className="btn btn--ghost btn--sm"
-            onClick={() => persistOrder([])}
-            disabled={saveSourceOrder.isPending || savedOrder.length === 0}
+            onClick={() => persistOrder([], 'Source order reset')}
+            disabled={saveSourceOrder.isPending || savedOrder.length === 0 || probing}
             title="Reset the source order to the built-in default"
           >
             Reset order
+          </button>
+          <button
+            type="button"
+            className="btn btn--ghost btn--sm"
+            onClick={() => showAllVisible()}
+            disabled={saveSourceOrder.isPending || effectiveHidden.size === 0 || probing}
+            title="Show every source in pills and grids"
+          >
+            Show all
           </button>
           <button
             type="button"
@@ -464,6 +651,23 @@ export function SourcesPage() {
         </div>
       </header>
 
+      {running && progress && (
+        <div className="sources-page__progress">
+          <span role="status" aria-live="polite">
+            Benchmarking {progress.current} / {progress.total} · Active: {progress.activeLabel}
+          </span>
+          <button
+            type="button"
+            className="btn btn--ghost btn--sm"
+            onClick={stopBenchmark}
+            disabled={stopping}
+            title="Stop after the current probe finishes"
+          >
+            {stopping ? 'Stopping…' : 'Stop benchmark'}
+          </button>
+        </div>
+      )}
+
       {benchmark.isError && (
         <p className="sources-page__error" role="alert">
           Benchmark failed: {benchmark.error.message}
@@ -473,6 +677,8 @@ export function SourcesPage() {
       {checkedAt && (
         <p className="sources-page__checked">
           Last benchmark: <time dateTime={checkedAt}>{new Date(checkedAt).toLocaleString()}</time>
+          {benchmarkAge && ` · ${benchmarkAge}`}
+          {benchmarkStale && <span className="sources-page__stale"> · stale</span>}
         </p>
       )}
 
@@ -492,13 +698,33 @@ export function SourcesPage() {
               Could not save source visibility: {visibilityError}
             </p>
           )}
+          {saveNotice && (
+            <div className="sources-page__saved">
+              <span role="status" aria-live="polite">
+                {saveNotice.message}
+              </span>
+              <button
+                type="button"
+                className="btn btn--ghost btn--sm"
+                onClick={() => undoLastSave()}
+                disabled={saveSourceOrder.isPending || probing}
+                title="Restore the previous source order and visibility"
+              >
+                Undo
+              </button>
+            </div>
+          )}
           <ul className="sources-list" role="list">
             {orderedSources.map((source, i) => {
             const probe = results[source.name] ?? null;
+            const rowState = probing ? probeStates[source.name] : undefined;
+            const rowProbing = rowState === 'active';
+            const rowQueued = rowState === 'queued';
             return (
               <li
                 key={source.name}
-                className={`sources-row${dragOverName === source.name ? ' sources-row--drop' : ''}`}
+                className={`sources-row${dragOverName === source.name ? ' sources-row--drop' : ''}${rowProbing ? ' sources-row--probing' : ''}${rowQueued ? ' sources-row--queued' : ''}`}
+                aria-busy={rowProbing || undefined}
                 onDragOver={(e) => {
                   e.preventDefault();
                   if (dragOverName !== source.name) setDragOverName(source.name);
@@ -542,7 +768,7 @@ export function SourcesPage() {
                       type="button"
                       className="btn btn--ghost btn--sm"
                       onClick={() => moveSource(source.name, -1)}
-                      disabled={i === 0 || saveSourceOrder.isPending}
+                      disabled={i === 0 || saveSourceOrder.isPending || probing}
                       aria-label={`Move ${source.label} up`}
                       title={`Move ${source.label} up`}
                     >
@@ -552,7 +778,7 @@ export function SourcesPage() {
                       type="button"
                       className="btn btn--ghost btn--sm"
                       onClick={() => moveSource(source.name, 1)}
-                      disabled={i === orderedSources.length - 1 || saveSourceOrder.isPending}
+                      disabled={i === orderedSources.length - 1 || saveSourceOrder.isPending || probing}
                       aria-label={`Move ${source.label} down`}
                       title={`Move ${source.label} down`}
                     >
@@ -599,7 +825,7 @@ export function SourcesPage() {
                       labelledBy={`sources-visible-${source.name}`}
                       size="sm"
                       disabled={
-                        saveSourceOrder.isPending || isLastVisible(source.name)
+                        saveSourceOrder.isPending || isLastVisible(source.name) || probing
                       }
                     />
                   </span>
@@ -610,7 +836,11 @@ export function SourcesPage() {
                     disabled={!source.enabled || probing}
                     title={source.enabled ? `Probe ${source.label} now` : `${source.label} is disabled`}
                   >
-                    {probing ? 'Probing…' : 'Retry this source'}
+                    {rowProbing
+                      ? 'Probing…'
+                      : rowQueued
+                        ? 'Queued'
+                        : 'Retry this source'}
                   </button>
                 </div>
               </li>
