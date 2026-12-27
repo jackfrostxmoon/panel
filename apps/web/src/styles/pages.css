@@ -4814,6 +4814,121 @@ a.genre-chip {
   font-weight: var(--font-weight-medium);
 }
 
+/* Header action buttons wrap instead of overflowing on narrow viewports. */
+.sources-page__header-actions {
+  flex-wrap: wrap;
+}
+
+/* Summary/filter/search/sort toolbar above the source list. */
+.sources-page__toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  margin: 0 0 var(--space-4);
+}
+
+.sources-page__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.sources-page__chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-3);
+  border-radius: var(--radius-full);
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text-soft);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
+  cursor: pointer;
+  transition:
+    border-color var(--duration-fast),
+    color var(--duration-fast),
+    background var(--duration-fast);
+}
+
+.sources-page__chip:hover {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.sources-page__chip[aria-pressed='true'] {
+  border-color: var(--accent);
+  background: var(--accent-soft, var(--surface));
+  color: var(--text);
+}
+
+.sources-page__chip-count {
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.sources-page__chip[aria-pressed='true'] .sources-page__chip-count {
+  color: inherit;
+}
+
+.sources-page__toolbar-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+}
+
+.sources-page__toolbar-search {
+  flex: 1 1 260px;
+  min-width: 0;
+  max-width: 520px;
+}
+
+.sources-page__toolbar-search .filter-search-bar {
+  width: 100%;
+  max-width: none;
+}
+
+.sources-page__sort {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.sources-page__sort-label {
+  color: var(--text-dim);
+  font-size: var(--font-size-sm);
+  white-space: nowrap;
+}
+
+.sources-page__select {
+  padding: 6px 10px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text-soft);
+  font: inherit;
+  font-size: var(--font-size-sm);
+  cursor: pointer;
+}
+
+.sources-page__select:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.sources-page__select option {
+  background-color: var(--surface-2);
+  color: var(--text);
+}
+
+.sources-page__empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-2);
+}
+
 /* Sticky batch-benchmark progress strip below the header. */
 .sources-page__progress {
   position: sticky;
@@ -4892,6 +5007,70 @@ a.genre-chip {
   overflow-wrap: anywhere;
 }
 
+.sources-row__url-link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--info);
+  text-decoration: none;
+}
+
+.sources-row__url-link:hover {
+  color: var(--accent-hover);
+  text-decoration: underline;
+}
+
+.sources-row__url-icon {
+  flex-shrink: 0;
+  opacity: 0.8;
+}
+
+.sources-row__links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+  margin-top: var(--space-1);
+  font-size: var(--font-size-xs);
+}
+
+.sources-row__nav-link {
+  color: var(--info);
+  text-decoration: none;
+  font-weight: var(--font-weight-medium);
+}
+
+.sources-row__nav-link:hover {
+  color: var(--accent-hover);
+  text-decoration: underline;
+}
+
+.sources-row__nav-link--disabled {
+  color: var(--text-faint);
+  cursor: not-allowed;
+}
+
+.sources-row__nav-link--disabled:hover {
+  color: var(--text-faint);
+  text-decoration: none;
+}
+
+.sources-row__freshness {
+  margin: var(--space-1) 0 0;
+  color: var(--text-faint);
+  font-size: var(--font-size-xs);
+}
+
+.sources-row__stale {
+  color: var(--warning);
+  font-weight: var(--font-weight-medium);
+}
+
+.sources-row--stale .status-pill--up,
+.sources-row--stale .status-pill--down {
+  opacity: 0.65;
+  border-style: dashed;
+}
+
 .sources-row__meta {
   margin: var(--space-2) 0 0;
   color: var(--text-soft);
@@ -4902,9 +5081,16 @@ a.genre-chip {
   color: var(--danger);
 }
 
+.sources-row__error-code {
+  font-family: var(--font-mono, monospace);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
+}
+
 .sources-row__actions {
   margin-top: var(--space-3);
   display: flex;
+  flex-wrap: wrap;
   gap: var(--space-2);
   align-items: center;
 }
@@ -4966,6 +5152,11 @@ a.genre-chip {
 
 .sources-row__grip:active {
   cursor: grabbing;
+}
+
+.sources-row__grip--disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
 }
 
 /* Phones: allow the head to wrap so the status pill drops to its own row

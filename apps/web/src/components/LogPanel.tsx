@@ -9,6 +9,7 @@ import {
   type LogEntry,
   type LogLevel,
 } from '../lib/logger';
+import { copyText } from '../utils/clipboard';
 
 /**
  * In-page log viewer for the Sources page.
@@ -139,32 +140,10 @@ export function LogPanel({ open, onOpenChange }: { open: boolean; onOpenChange: 
       context: e.context ?? null,
     }));
     const text_ = JSON.stringify(payload, null, 2);
-    // Clipboard API needs a secure context; on plain-HTTP LAN access it throws,
-    // so fall back to a hidden textarea + execCommand.
-    if (navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(text_).then(
-        () => {
-          setCopied(true);
-          window.setTimeout(() => setCopied(false), 1500);
-        },
-        () => setCopied(false),
-      );
-      return;
-    }
-    const ta = document.createElement('textarea');
-    ta.value = text_;
-    ta.style.position = 'fixed';
-    ta.style.opacity = '0';
-    document.body.appendChild(ta);
-    ta.select();
-    try {
-      document.execCommand('copy');
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1500);
-    } catch {
-      setCopied(false);
-    }
-    document.body.removeChild(ta);
+    void copyText(text_).then((copiedNow) => {
+      setCopied(copiedNow);
+      if (copiedNow) window.setTimeout(() => setCopied(false), 1500);
+    });
   }, [visible]);
 
   const errorCount = counts.error;

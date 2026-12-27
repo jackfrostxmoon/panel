@@ -7,12 +7,46 @@
  * to an empty state instead of corrupting the page.
  */
 
-import type { SourceBenchmarkResult } from '../api/client';
+import type { DetailedSourceHealth, SourceBenchmarkResult } from '../api/client';
 
 export const SOURCE_BENCHMARK_STORAGE_KEY = 'panel-sources:benchmark:v1';
 
 /** Results older than this are flagged stale in the "Last benchmark" line. */
 export const SOURCE_BENCHMARK_STALE_MS = 10 * 60 * 1000;
+
+/**
+ * Minimum recent image errors before the passive stats call a source
+ * degraded. A single transient blip must not flag a source, but repeated
+ * failures do.
+ */
+export const IMAGE_ERROR_THRESHOLD = 3;
+
+/** Derived source status shared by row pills, filter counts, and diagnostics. */
+export type SourceStatus = 'up' | 'down' | 'degraded' | 'not-checked' | 'disabled';
+
+export interface SourceStatusInput {
+  enabled: boolean;
+  probe: SourceBenchmarkResult | null;
+  imageBlocked: number;
+  imageErrors: number;
+}
+
+/**
+ * Status precedence: disabled → benchmark result → passive image signal →
+ * not checked. Kept pure so the pill, summary/filter counts, and copied
+ * diagnostics cannot disagree.
+ */
+export function sourceStatus({
+  enabled,
+  probe,
+  imageBlocked,
+  imageErrors,
+}: SourceStatusInput): SourceStatus {
+  if (!enabled) return 'disabled';
+  if (probe) return probe.ok ? 'up' : 'down';
+  if (imageBlocked > 0 || imageErrors >= IMAGE_ERROR_THRESHOLD) return 'degraded';
+  return 'not-checked';
+}
 
 export interface PersistedSourceBenchmark {
   checkedAt: string | null;
@@ -85,4 +119,65 @@ export function isBenchmarkStale(checkedAt: string | null, now = Date.now()): bo
   const time = Date.parse(checkedAt);
   if (Number.isNaN(time)) return false;
   return now - time >= SOURCE_BENCHMARK_STALE_MS;
+}
+
+export interface SourceDiagnosticsInput {
+  sources: DetailedSourceHealth[];
+  results: Record<string, SourceBenchmarkResult>;
+  hidden: ReadonlySet<string>;
+  checkedAt: string | null;
+  healthUpdatedAt: number | null | undefined;
+  now?: number;
+}
+
+/**
+ * Build the pretty-printed diagnostics report copied from the Sources header:
+ * page freshness plus one merged entry per configured source in display order.
+ */
+export function buildSourceDiagnostics({
+  sources,
+  results,
+  hidden,
+  checkedAt,
+  healthUpdatedAt,
+  now = Date.now(),
+}: SourceDiagnosticsInput): string {
+  const report = {
+    generatedAt: new Date(now).toISOString(),
+    checkedAt,
+    stale: isBenchmarkStale(checkedAt, now),
+    healthUpdatedAt:
+      typeof healthUpdatedAt === 'number' && healthUpdatedAt > 0
+        ? new Date(healthUpdatedAt).toISOString()
+        : null,
+    sources: sources.map((source) => {
+      const probe = results[source.name] ?? null;
+      return {
+        name: source.name,
+        label: source.label,
+        baseUrl: source.baseUrl,
+        enabled: source.enabled,
+        hidden: hidden.has(source.name),
+        status: sourceStatus({
+          enabled: source.enabled,
+          probe,
+          imageBlocked: source.imageBlocked,
+          imageErrors: source.imageErrors,
+        }),
+        telemetry: {
+          requests: source.requests,
+          errors: source.errors,
+          avgLatencyMs: source.avgLatencyMs,
+          lastLatencyMs: source.lastLatencyMs,
+          lastRequestAt: source.lastRequestAt,
+          imageAttempts: source.imageAttempts,
+          imageErrors: source.imageErrors,
+          imageBlocked: source.imageBlocked,
+          imageLastFailureAt: source.imageLastFailureAt,
+        },
+        benchmark: probe,
+      };
+    }),
+  };
+  return JSON.stringify(report, null, 2);
 }

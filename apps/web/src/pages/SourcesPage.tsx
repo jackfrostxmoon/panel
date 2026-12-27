@@ -1,33 +1,78 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import type { SourceOrderSettings } from '@panel/shared';
-import type { SourceBenchmarkResult } from '../api/client';
+import type { DetailedSourceHealth, SourceBenchmarkResult } from '../api/client';
 import { useBenchmarkSources, useSaveSourceOrder, useSourceImageHealth, useSourceOrder } from '../api/hooks';
+import { FilterSearchBar } from '../components/FilterSearchBar';
 import { LogPanel } from '../components/LogPanel';
 import { ErrorState } from '../components/StateView';
 import { Switch } from '../components/Switch';
-import { IconArrowLeft } from '../components/icons';
+import { useToast } from '../components/Toast';
+import { IconArrowLeft, IconExternal } from '../components/icons';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import { log as rootLog } from '../lib/logger';
+import { copyText } from '../utils/clipboard';
 import { SOURCE_OPTIONS, effectiveHiddenSources, formatRelativeTime } from '../utils/format';
+import { safeExternalUrl } from '../utils/safeExternalUrl';
 import {
+  IMAGE_ERROR_THRESHOLD,
+  buildSourceDiagnostics,
   isBenchmarkStale,
   loadBenchmarkState,
   saveBenchmarkState,
+  sourceStatus,
+  type SourceStatus,
 } from '../utils/sourceBenchmark';
 
 /** Page-scoped log. Every trace line on this page carries this scope. */
 const pageLog = rootLog.child('sources');
 
-/**
- * Minimum recent image errors before the passive stats call a source
- * degraded. Mirrors the old site-wide banner's threshold: a single
- * transient blip must not flag a source, but repeated failures do.
- */
-const IMAGE_ERROR_THRESHOLD = 3;
-
 /** Per-row phase while a benchmark run is in flight. */
 type RowProbeState = 'active' | 'queued' | 'done';
+
+/** Filter chip keys: every status plus the hidden visibility flag. */
+type SourceFilter = 'all' | SourceStatus | 'hidden';
+
+/** Presentational sort modes; never persisted and never mutate display order. */
+type SourceSort = 'display' | 'name' | 'status' | 'latency';
+
+const STATUS_LABELS: Record<SourceStatus, string> = {
+  up: 'Healthy',
+  down: 'Down',
+  degraded: 'Degraded',
+  'not-checked': 'Not checked',
+  disabled: 'Disabled',
+};
+
+const STATUS_PILL_CLASS: Record<SourceStatus, string | null> = {
+  up: 'status-pill--up',
+  down: 'status-pill--down',
+  degraded: 'status-pill--hiatus',
+  'not-checked': null,
+  disabled: null,
+};
+
+/** Severity order for the Status sort: failures first, healthy last. */
+const STATUS_SORT_RANK: Record<SourceStatus, number> = {
+  down: 0,
+  degraded: 1,
+  'not-checked': 2,
+  up: 3,
+  disabled: 4,
+};
+
+const FILTER_CHIPS: readonly { key: SourceFilter; label: string }[] = [
+  { key: 'all', label: 'All' },
+  { key: 'up', label: 'Healthy' },
+  { key: 'down', label: 'Down' },
+  { key: 'degraded', label: 'Degraded' },
+  { key: 'not-checked', label: 'Not checked' },
+  { key: 'disabled', label: 'Disabled' },
+  { key: 'hidden', label: 'Hidden' },
+];
+
+const REORDER_LOCKED_TITLE =
+  'Reordering is disabled while a filter, search, or sort is active — clear filters and choose Display order';
 
 /** Header progress line shown while a batch run is probing. */
 interface RunProgress {
@@ -53,9 +98,13 @@ interface SaveNotice {
  */
 export function SourcesPage() {
   useDocumentTitle('Sources');
+  const { toast } = useToast();
   const health = useSourceImageHealth();
   const benchmark = useBenchmarkSources();
   const [logPanelOpen, setLogPanelOpen] = useState(false);
+  const [statusFilter, setStatusFilter] = useState<SourceFilter>('all');
+  const [searchText, setSearchText] = useState('');
+  const [sortMode, setSortMode] = useState<SourceSort>('display');
   const [mountedAt] = useState(() => Date.now());
   const [initialBenchmark] = useState(loadBenchmarkState);
   const [results, setResults] = useState<Record<string, SourceBenchmarkResult>>(
@@ -77,15 +126,17 @@ export function SourcesPage() {
   const [stopping, setStopping] = useState(false);
   const stopRequested = useRef(false);
   const probing = benchmark.isPending || running;
-  // Re-render periodically so the "stale" flag appears without user input.
+  // Re-render periodically so relative freshness ages without user input.
   const [clock, setClock] = useState(() => Date.now());
   useEffect(() => {
-    if (!checkedAt) return;
     const timer = window.setInterval(() => setClock(Date.now()), 60_000);
     return () => window.clearInterval(timer);
-  }, [checkedAt]);
+  }, []);
   const benchmarkStale = isBenchmarkStale(checkedAt, clock);
   const benchmarkAge = checkedAt ? formatRelativeTime(checkedAt) : '';
+  const telemetryUpdatedAt =
+    health.dataUpdatedAt > 0 ? new Date(health.dataUpdatedAt).toISOString() : null;
+  const telemetryAge = telemetryUpdatedAt ? formatRelativeTime(telemetryUpdatedAt) : '';
 
   /**
    * Display order editor. The saved order (pending mutation wins so rows
@@ -144,6 +195,74 @@ export function SourcesPage() {
     [health.data?.sources, rank],
   );
   const hasResults = Object.keys(results).length > 0;
+
+  /**
+   * Counts + per-source status derived once from the full ordered list so the
+   * filter chips, pills, and diagnostics cannot diverge. Filters and sorting
+   * below only project this list — orderedSources and the saved order stay
+   * untouched.
+   */
+  const sourceStats = useMemo(() => {
+    const counts: Record<SourceStatus, number> = {
+      up: 0,
+      down: 0,
+      degraded: 0,
+      'not-checked': 0,
+      disabled: 0,
+    };
+    let hiddenCount = 0;
+    const statuses = new Map<string, SourceStatus>();
+    for (const source of orderedSources) {
+      const status = sourceStatus({
+        enabled: source.enabled,
+        probe: results[source.name] ?? null,
+        imageBlocked: source.imageBlocked,
+        imageErrors: source.imageErrors,
+      });
+      statuses.set(source.name, status);
+      counts[status] += 1;
+      if (effectiveHidden.has(source.name)) hiddenCount += 1;
+    }
+    return { counts, hiddenCount, statuses, all: orderedSources.length };
+  }, [orderedSources, results, effectiveHidden]);
+
+  const filtersActive =
+    statusFilter !== 'all' || searchText.trim().length > 0 || sortMode !== 'display';
+
+  const visibleSources = useMemo(() => {
+    const needle = searchText.trim().toLowerCase();
+    const rows = orderedSources.flatMap((source, index) => {
+      const status = sourceStats.statuses.get(source.name) ?? 'not-checked';
+      if (statusFilter === 'hidden') {
+        if (!effectiveHidden.has(source.name)) return [];
+      } else if (statusFilter !== 'all' && status !== statusFilter) {
+        return [];
+      }
+      if (needle) {
+        const haystack = `${source.label} ${source.name} ${source.baseUrl} ${STATUS_LABELS[status]} ${status}`.toLowerCase();
+        if (!haystack.includes(needle)) return [];
+      }
+      return [{ source, index, status }];
+    });
+    if (sortMode === 'display') return rows;
+    rows.sort((a, b) => {
+      let diff = 0;
+      if (sortMode === 'name') {
+        diff = a.source.label.localeCompare(b.source.label, undefined, { sensitivity: 'base' });
+      } else if (sortMode === 'status') {
+        diff = STATUS_SORT_RANK[a.status] - STATUS_SORT_RANK[b.status];
+      } else {
+        const aLatency = results[a.source.name]?.latencyMs ?? null;
+        const bLatency = results[b.source.name]?.latencyMs ?? null;
+        if (aLatency === null && bLatency === null) diff = 0;
+        else if (aLatency === null) diff = 1;
+        else if (bLatency === null) diff = -1;
+        else diff = aLatency - bLatency;
+      }
+      return diff !== 0 ? diff : a.index - b.index;
+    });
+    return rows;
+  }, [orderedSources, sourceStats, statusFilter, searchText, sortMode, effectiveHidden, results]);
 
   /** Merge one benchmark response into the per-source result map. */
   function absorb(data: { checkedAt: string; results: SourceBenchmarkResult[] }) {
@@ -431,6 +550,49 @@ export function SourcesPage() {
     );
   }
 
+  /** Copy the merged diagnostics report (page freshness + per-source state). */
+  async function copyDiagnostics() {
+    const report = buildSourceDiagnostics({
+      sources: orderedSources,
+      results,
+      hidden: effectiveHidden,
+      checkedAt,
+      healthUpdatedAt: health.dataUpdatedAt,
+      now: Date.now(),
+    });
+    const copied = await copyText(report);
+    toast(copied ? 'Source diagnostics copied' : 'Could not copy diagnostics', copied ? 'success' : 'error');
+  }
+
+  /** Copy the failure details for one Down row without the full report. */
+  async function copyRowError(source: DetailedSourceHealth, probe: SourceBenchmarkResult) {
+    const report = JSON.stringify(
+      {
+        name: source.name,
+        label: source.label,
+        baseUrl: source.baseUrl,
+        errorCode: probe.errorCode,
+        errorMessage: probe.errorMessage,
+        latencyMs: probe.latencyMs,
+        checkedAt: probe.checkedAt,
+      },
+      null,
+      2,
+    );
+    const copied = await copyText(report);
+    toast(
+      copied ? `Copied ${source.label} error` : `Could not copy ${source.label} error`,
+      copied ? 'success' : 'error',
+    );
+  }
+
+  /** Reset presentational filter, search, and sort (never touches saved order). */
+  function clearFilters() {
+    setStatusFilter('all');
+    setSearchText('');
+    setSortMode('display');
+  }
+
   /** Restore the {order, hidden} snapshot captured before the last save. */
   function undoLastSave() {
     if (!saveNotice || saveSourceOrder.isPending || probing) return;
@@ -457,6 +619,13 @@ export function SourcesPage() {
 
   /** Move one source by delta in the displayed order, then auto-save. */
   function moveSource(name: string, delta: -1 | 1) {
+    if (filtersActive) {
+      pageLog.warn('move ignored — reordering is locked by active filters or sort', {
+        source: name,
+        delta,
+      });
+      return;
+    }
     if (saveSourceOrder.isPending) {
       pageLog.warn('move ignored — an order save is still in flight', { source: name, delta });
       return;
@@ -480,10 +649,11 @@ export function SourcesPage() {
     const from = dragName.current;
     dragName.current = null;
     setDragOverName(null);
-    if (!from || from === name || saveSourceOrder.isPending || probing) {
+    if (filtersActive || !from || from === name || saveSourceOrder.isPending || probing) {
       pageLog.debug('drop ignored', {
         dragged: from,
         target: name,
+        locked: filtersActive,
         saving: saveSourceOrder.isPending,
         probing,
       });
@@ -621,7 +791,7 @@ export function SourcesPage() {
             (display-only — bookmarks and direct links keep working).
           </p>
         </div>
-        <div className="cache-settings__actions">
+        <div className="cache-settings__actions sources-page__header-actions">
           <button
             type="button"
             className="btn btn--ghost btn--sm"
@@ -639,6 +809,15 @@ export function SourcesPage() {
             title="Show every source in pills and grids"
           >
             Show all
+          </button>
+          <button
+            type="button"
+            className="btn btn--ghost btn--sm"
+            onClick={() => void copyDiagnostics()}
+            disabled={orderedSources.length === 0}
+            title="Copy source health and benchmark diagnostics as JSON"
+          >
+            Copy report
           </button>
           <button
             type="button"
@@ -674,17 +853,39 @@ export function SourcesPage() {
         </p>
       )}
 
-      {checkedAt && (
+      {(checkedAt || telemetryUpdatedAt) && (
         <p className="sources-page__checked">
-          Last benchmark: <time dateTime={checkedAt}>{new Date(checkedAt).toLocaleString()}</time>
-          {benchmarkAge && ` · ${benchmarkAge}`}
-          {benchmarkStale && <span className="sources-page__stale"> · stale</span>}
+          {checkedAt ? (
+            <>
+              Last benchmark: <time dateTime={checkedAt}>{new Date(checkedAt).toLocaleString()}</time>
+              {benchmarkAge && ` · ${benchmarkAge}`}
+              {benchmarkStale && <span className="sources-page__stale"> · stale</span>}
+            </>
+          ) : (
+            'No benchmark run yet'
+          )}
+          {telemetryUpdatedAt && telemetryAge && (
+            <>
+              {' · '}Telemetry updated <time dateTime={telemetryUpdatedAt}>{telemetryAge}</time>
+            </>
+          )}
         </p>
       )}
 
-      {health.isLoading && !hasResults ? (
+      {health.isLoading && orderedSources.length === 0 ? (
         <p className="cache-settings__empty">Loading source status…</p>
-      ) : orderedSources.length === 0 && !hasResults ? (
+      ) : health.isError && orderedSources.length === 0 ? (
+        <p className="sources-page__error" role="alert">
+          Could not load source status: {health.error.message}{' '}
+          <button
+            type="button"
+            className="btn btn--ghost btn--sm"
+            onClick={() => void health.refetch()}
+          >
+            Retry
+          </button>
+        </p>
+      ) : orderedSources.length === 0 ? (
         <p className="cache-settings__empty">No sources are configured.</p>
       ) : (
         <>
@@ -714,139 +915,306 @@ export function SourcesPage() {
               </button>
             </div>
           )}
-          <ul className="sources-list" role="list">
-            {orderedSources.map((source, i) => {
-            const probe = results[source.name] ?? null;
-            const rowState = probing ? probeStates[source.name] : undefined;
-            const rowProbing = rowState === 'active';
-            const rowQueued = rowState === 'queued';
-            return (
-              <li
-                key={source.name}
-                className={`sources-row${dragOverName === source.name ? ' sources-row--drop' : ''}${rowProbing ? ' sources-row--probing' : ''}${rowQueued ? ' sources-row--queued' : ''}`}
-                aria-busy={rowProbing || undefined}
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  if (dragOverName !== source.name) setDragOverName(source.name);
-                }}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  dropOn(source.name);
-                }}
-                onDragLeave={() => {
-                  if (dragOverName === source.name) setDragOverName(null);
-                }}
-              >
-                <div className="sources-row__head">
-                  <span
-                    className="sources-row__grip"
-                    draggable
-                    onDragStart={(e) => {
-                      dragName.current = source.name;
-                      e.dataTransfer.effectAllowed = 'move';
-                      try {
-                        e.dataTransfer.setData('text/plain', source.name);
-                      } catch {
-                        // setData is best-effort (dragover/drop use the ref).
-                      }
-                    }}
-                    onDragEnd={() => {
-                      dragName.current = null;
-                      setDragOverName(null);
-                    }}
-                    title={`Drag to reorder ${source.label}`}
-                    aria-hidden="true"
-                  >
-                    ⋮⋮
-                  </span>
-                  <span className="sources-row__title">
-                    <strong>{source.label}</strong>
-                    <span className="sources-row__code">{source.name}</span>
-                  </span>
-                  <span className="sources-row__order-btns">
-                    <button
-                      type="button"
-                      className="btn btn--ghost btn--sm"
-                      onClick={() => moveSource(source.name, -1)}
-                      disabled={i === 0 || saveSourceOrder.isPending || probing}
-                      aria-label={`Move ${source.label} up`}
-                      title={`Move ${source.label} up`}
-                    >
-                      ↑
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn--ghost btn--sm"
-                      onClick={() => moveSource(source.name, 1)}
-                      disabled={i === orderedSources.length - 1 || saveSourceOrder.isPending || probing}
-                      aria-label={`Move ${source.label} down`}
-                      title={`Move ${source.label} down`}
-                    >
-                      ↓
-                    </button>
-                  </span>
-                  <SourcePill
-                    enabled={source.enabled}
-                    probe={probe}
-                    imageBlocked={source.imageBlocked}
-                    imageErrors={source.imageErrors}
-                  />
-                </div>
-                <p className="sources-row__url">{source.baseUrl}</p>
-                <SourceDetail
-                  enabled={source.enabled}
-                  probe={probe}
-                  requests={source.requests}
-                  errors={source.errors}
-                  avgLatencyMs={source.avgLatencyMs}
-                  lastRequestAt={source.lastRequestAt}
-                  imageAttempts={source.imageAttempts}
-                  imageErrors={source.imageErrors}
-                  imageBlocked={source.imageBlocked}
-                />
-                <div className="sources-row__actions">
-                  <span
-                    className="sources-row__visibility"
-                    title={
-                      isLastVisible(source.name)
-                        ? 'This is the last visible source — at least one must stay visible'
-                        : `Show ${source.label} in pills and grids`
-                    }
-                  >
-                    <span
-                      className="sources-row__visibility-label"
-                      id={`sources-visible-${source.name}`}
-                    >
-                      Visible
-                    </span>
-                    <Switch
-                      checked={!effectiveHidden.has(source.name)}
-                      onChange={(visible) => toggleVisibility(source.name, visible)}
-                      labelledBy={`sources-visible-${source.name}`}
-                      size="sm"
-                      disabled={
-                        saveSourceOrder.isPending || isLastVisible(source.name) || probing
-                      }
-                    />
-                  </span>
+          <div className="sources-page__toolbar">
+            <div className="sources-page__chips" role="group" aria-label="Filter sources by status">
+              {FILTER_CHIPS.map((chip) => {
+                const count =
+                  chip.key === 'all'
+                    ? sourceStats.all
+                    : chip.key === 'hidden'
+                      ? sourceStats.hiddenCount
+                      : sourceStats.counts[chip.key];
+                return (
                   <button
+                    key={chip.key}
                     type="button"
-                    className="btn btn--ghost btn--sm"
-                    onClick={() => void retryOne(source.name)}
-                    disabled={!source.enabled || probing}
-                    title={source.enabled ? `Probe ${source.label} now` : `${source.label} is disabled`}
+                    className="sources-page__chip"
+                    aria-pressed={statusFilter === chip.key}
+                    onClick={() => setStatusFilter(chip.key)}
+                    title={`Show ${chip.label.toLowerCase()} sources`}
                   >
-                    {rowProbing
-                      ? 'Probing…'
-                      : rowQueued
-                        ? 'Queued'
-                        : 'Retry this source'}
+                    {chip.label}
+                    <span className="sources-page__chip-count">{count}</span>
                   </button>
-                </div>
-              </li>
-            );
-          })}
-          </ul>
+                );
+              })}
+            </div>
+            <div className="sources-page__toolbar-row">
+              <div className="sources-page__toolbar-search">
+                <FilterSearchBar
+                  value={searchText}
+                  onChange={setSearchText}
+                  placeholder="Name, code, URL or status"
+                  label="Search sources"
+                />
+              </div>
+              <label className="sources-page__sort">
+                <span className="sources-page__sort-label">Sort</span>
+                <select
+                  className="sources-page__select"
+                  value={sortMode}
+                  onChange={(e) => setSortMode(e.target.value as SourceSort)}
+                  aria-label="Sort sources"
+                >
+                  <option value="display">Display order</option>
+                  <option value="name">Name</option>
+                  <option value="status">Status</option>
+                  <option value="latency">Latency (fastest)</option>
+                </select>
+              </label>
+            </div>
+          </div>
+          {visibleSources.length === 0 ? (
+            <div className="sources-page__empty">
+              <p className="cache-settings__empty">No sources match the current filters.</p>
+              <button
+                type="button"
+                className="btn btn--ghost btn--sm"
+                onClick={clearFilters}
+                title="Reset the filter, search, and sort"
+              >
+                Clear filters
+              </button>
+            </div>
+          ) : (
+            <ul className="sources-list" role="list">
+              {visibleSources.map(({ source, index }) => {
+                const probe = results[source.name] ?? null;
+                const probeStale = probe ? isBenchmarkStale(probe.checkedAt, clock) : false;
+                const probeAge = probe ? formatRelativeTime(probe.checkedAt) : '';
+                const rowState = probing ? probeStates[source.name] : undefined;
+                const rowProbing = rowState === 'active';
+                const rowQueued = rowState === 'queued';
+                const hidden = effectiveHidden.has(source.name);
+                const safeUrl = safeExternalUrl(source.baseUrl);
+                const navBlockedReason = !source.enabled
+                  ? `${source.label} is disabled in the server configuration`
+                  : hidden
+                    ? `${source.label} is hidden — Latest and Search remap hidden sources to the default`
+                    : null;
+                return (
+                  <li
+                    key={source.name}
+                    className={`sources-row${probeStale ? ' sources-row--stale' : ''}${dragOverName === source.name ? ' sources-row--drop' : ''}${rowProbing ? ' sources-row--probing' : ''}${rowQueued ? ' sources-row--queued' : ''}`}
+                    aria-busy={rowProbing || undefined}
+                    onDragOver={(e) => {
+                      if (filtersActive) return;
+                      e.preventDefault();
+                      if (dragOverName !== source.name) setDragOverName(source.name);
+                    }}
+                    onDrop={(e) => {
+                      if (filtersActive) return;
+                      e.preventDefault();
+                      dropOn(source.name);
+                    }}
+                    onDragLeave={() => {
+                      if (dragOverName === source.name) setDragOverName(null);
+                    }}
+                  >
+                    <div className="sources-row__head">
+                      <span
+                        className={`sources-row__grip${filtersActive ? ' sources-row__grip--disabled' : ''}`}
+                        draggable={!filtersActive}
+                        onDragStart={(e) => {
+                          if (filtersActive) return;
+                          dragName.current = source.name;
+                          e.dataTransfer.effectAllowed = 'move';
+                          try {
+                            e.dataTransfer.setData('text/plain', source.name);
+                          } catch {
+                            // setData is best-effort (dragover/drop use the ref).
+                          }
+                        }}
+                        onDragEnd={() => {
+                          dragName.current = null;
+                          setDragOverName(null);
+                        }}
+                        title={filtersActive ? REORDER_LOCKED_TITLE : `Drag to reorder ${source.label}`}
+                        aria-hidden="true"
+                      >
+                        ⋮⋮
+                      </span>
+                      <span className="sources-row__title">
+                        <strong>{source.label}</strong>
+                        <span className="sources-row__code">{source.name}</span>
+                      </span>
+                      <span className="sources-row__order-btns">
+                        <button
+                          type="button"
+                          className="btn btn--ghost btn--sm"
+                          onClick={() => moveSource(source.name, -1)}
+                          disabled={
+                            filtersActive || index === 0 || saveSourceOrder.isPending || probing
+                          }
+                          aria-label={`Move ${source.label} up`}
+                          title={filtersActive ? REORDER_LOCKED_TITLE : `Move ${source.label} up`}
+                        >
+                          ↑
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn--ghost btn--sm"
+                          onClick={() => moveSource(source.name, 1)}
+                          disabled={
+                            filtersActive ||
+                            index === orderedSources.length - 1 ||
+                            saveSourceOrder.isPending ||
+                            probing
+                          }
+                          aria-label={`Move ${source.label} down`}
+                          title={filtersActive ? REORDER_LOCKED_TITLE : `Move ${source.label} down`}
+                        >
+                          ↓
+                        </button>
+                      </span>
+                      <SourcePill
+                        enabled={source.enabled}
+                        probe={probe}
+                        imageBlocked={source.imageBlocked}
+                        imageErrors={source.imageErrors}
+                      />
+                    </div>
+                    <p className="sources-row__url">
+                      {safeUrl ? (
+                        <a
+                          className="sources-row__url-link"
+                          href={safeUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          title={`Open ${source.baseUrl} in a new tab`}
+                        >
+                          {source.baseUrl}
+                          <IconExternal size={12} className="sources-row__url-icon" />
+                        </a>
+                      ) : (
+                        source.baseUrl
+                      )}
+                    </p>
+                    <span className="sources-row__links">
+                      {navBlockedReason ? (
+                        <>
+                          <span
+                            className="sources-row__nav-link sources-row__nav-link--disabled"
+                            aria-disabled="true"
+                            title={navBlockedReason}
+                          >
+                            Latest
+                          </span>
+                          <span
+                            className="sources-row__nav-link sources-row__nav-link--disabled"
+                            aria-disabled="true"
+                            title={navBlockedReason}
+                          >
+                            Search
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <Link
+                            to={`/latest?source=${encodeURIComponent(source.name)}`}
+                            className="sources-row__nav-link"
+                            title={`Open ${source.label} on Latest`}
+                          >
+                            Latest
+                          </Link>
+                          <Link
+                            to={`/search?source=${encodeURIComponent(source.name)}`}
+                            className="sources-row__nav-link"
+                            title={`Search ${source.label}`}
+                          >
+                            Search
+                          </Link>
+                        </>
+                      )}
+                    </span>
+                    <p className="sources-row__freshness">
+                      {probe ? (
+                        <>
+                          probed{' '}
+                          <time dateTime={probe.checkedAt}>{probeAge || '—'}</time>
+                          {probeStale && (
+                            <span
+                              className="sources-row__stale"
+                              title="This probe result is older than 10 minutes and may not reflect the source now"
+                            >
+                              {' '}
+                              · stale
+                            </span>
+                          )}
+                        </>
+                      ) : (
+                        'probed —'
+                      )}
+                    </p>
+                    <SourceDetail
+                      enabled={source.enabled}
+                      probe={probe}
+                      requests={source.requests}
+                      errors={source.errors}
+                      avgLatencyMs={source.avgLatencyMs}
+                      lastRequestAt={source.lastRequestAt}
+                      imageAttempts={source.imageAttempts}
+                      imageErrors={source.imageErrors}
+                      imageBlocked={source.imageBlocked}
+                    />
+                    <div className="sources-row__actions">
+                      <span
+                        className="sources-row__visibility"
+                        title={
+                          isLastVisible(source.name)
+                            ? 'This is the last visible source — at least one must stay visible'
+                            : `Show ${source.label} in pills and grids`
+                        }
+                      >
+                        <span
+                          className="sources-row__visibility-label"
+                          id={`sources-visible-${source.name}`}
+                        >
+                          Visible
+                        </span>
+                        <Switch
+                          checked={!hidden}
+                          onChange={(visible) => toggleVisibility(source.name, visible)}
+                          labelledBy={`sources-visible-${source.name}`}
+                          size="sm"
+                          disabled={
+                            saveSourceOrder.isPending || isLastVisible(source.name) || probing
+                          }
+                        />
+                      </span>
+                      {probe && !probe.ok && (
+                        <button
+                          type="button"
+                          className="btn btn--ghost btn--sm"
+                          onClick={() => void copyRowError(source, probe)}
+                          title={`Copy ${source.label} error details as JSON`}
+                        >
+                          Copy error
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="btn btn--ghost btn--sm"
+                        onClick={() => void retryOne(source.name)}
+                        disabled={!source.enabled || probing}
+                        title={
+                          source.enabled
+                            ? `Probe ${source.label} now`
+                            : `${source.label} is disabled`
+                        }
+                      >
+                        {rowProbing
+                          ? 'Probing…'
+                          : rowQueued
+                            ? 'Queued'
+                            : 'Retry this source'}
+                      </button>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
         </>
       )}
 
@@ -867,20 +1235,13 @@ function SourcePill({
   imageBlocked: number;
   imageErrors: number;
 }) {
-  if (!enabled) {
-    return <span className="status-pill">Disabled</span>;
-  }
-  if (probe) {
-    return probe.ok ? (
-      <span className="status-pill status-pill--up">Healthy</span>
-    ) : (
-      <span className="status-pill status-pill--down">Down</span>
-    );
-  }
-  if (imageBlocked > 0 || imageErrors >= IMAGE_ERROR_THRESHOLD) {
-    return <span className="status-pill status-pill--hiatus">Degraded</span>;
-  }
-  return <span className="status-pill">Not checked</span>;
+  const status = sourceStatus({ enabled, probe, imageBlocked, imageErrors });
+  const pillClass = STATUS_PILL_CLASS[status];
+  return (
+    <span className={`status-pill${pillClass ? ` ${pillClass}` : ''}`}>
+      {STATUS_LABELS[status]}
+    </span>
+  );
 }
 
 /** Per-row detail: benchmark outcome when probed, otherwise passive telemetry. */
@@ -911,6 +1272,8 @@ function SourceDetail({
   if (probe && !probe.ok) {
     return (
       <p className="sources-row__meta sources-row__meta--down">
+        {probe.errorCode && <span className="sources-row__error-code">{probe.errorCode}</span>}
+        {probe.errorCode && ' · '}
         {probe.errorMessage ?? 'Probe failed.'}
         {probe.latencyMs !== null && <> · after {formatLatency(probe.latencyMs)}</>}
       </p>
