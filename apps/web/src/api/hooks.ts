@@ -244,9 +244,10 @@ export function useSourceImageHealth(opts?: QueryOpts<{ status: string; sources:
 }
 
 /**
- * Live per-source fault check (`POST /api/health/benchmark`). Manual
- * trigger only — the probe hits every enabled source's live listing, so
- * it must never poll in the background.
+ * Live per-source fault check (`POST /api/health/benchmark`). Never polled
+ * in the background — the probe hits every enabled source's live listing.
+ * The Sources page triggers it manually, or once on page open when the user
+ * opts into auto-checking missing/stale results.
  */
 export function useBenchmarkSources() {
   return useMutation<{ checkedAt: string; results: SourceBenchmarkResult[] }, ApiClientError, string | undefined>({

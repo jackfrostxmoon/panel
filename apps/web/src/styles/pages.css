@@ -4819,6 +4819,27 @@ a.genre-chip {
   flex-wrap: wrap;
 }
 
+/* Opt-in auto-benchmark-on-open toggle above the toolbar. */
+.sources-page__auto {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  margin: 0 0 var(--space-3);
+  color: var(--text-soft);
+  font-size: var(--font-size-sm);
+}
+
+.sources-page__auto-label {
+  font-weight: var(--font-weight-medium);
+}
+
+.sources-page__auto-hint {
+  flex: 1 1 240px;
+  color: var(--text-dim);
+  font-size: var(--font-size-xs);
+}
+
 /* Summary/filter/search/sort toolbar above the source list. */
 .sources-page__toolbar {
   display: flex;
@@ -5007,12 +5028,12 @@ a.genre-chip {
   overflow-wrap: anywhere;
 }
 
+/* Inline rather than inline-flex so long URLs can wrap at any character
+   inside the row instead of forcing horizontal overflow. */
 .sources-row__url-link {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
   color: var(--info);
   text-decoration: none;
+  overflow-wrap: anywhere;
 }
 
 .sources-row__url-link:hover {
@@ -5021,6 +5042,9 @@ a.genre-chip {
 }
 
 .sources-row__url-icon {
+  display: inline-block;
+  margin-left: var(--space-1);
+  vertical-align: middle;
   flex-shrink: 0;
   opacity: 0.8;
 }
@@ -5065,8 +5089,8 @@ a.genre-chip {
   font-weight: var(--font-weight-medium);
 }
 
-.sources-row--stale .status-pill--up,
-.sources-row--stale .status-pill--down {
+.sources-page .sources-row--stale .status-pill--up,
+.sources-page .sources-row--stale .status-pill--down {
   opacity: 0.65;
   border-style: dashed;
 }
@@ -5108,14 +5132,15 @@ a.genre-chip {
   font-size: var(--font-size-sm);
 }
 
-/* Benchmark outcome pills — extend the shared .status-pill base. */
-.status-pill--up {
+/* Benchmark outcome pills — extend the shared .status-pill base. Scoped to
+   the Sources page so these generic modifier names cannot leak elsewhere. */
+.sources-page .status-pill--up {
   color: var(--success);
   background: rgba(70, 167, 88, 0.12);
   border-color: rgba(70, 167, 88, 0.2);
 }
 
-.status-pill--down {
+.sources-page .status-pill--down {
   color: var(--danger);
   background: rgba(229, 72, 77, 0.12);
   border-color: rgba(229, 72, 77, 0.25);
@@ -5132,8 +5157,15 @@ a.genre-chip {
   border-color: var(--accent, #e5484d);
 }
 
+/* Queued row: dashed border + muted meta text keep it readable (no opacity
+   wash that would drop text contrast below AA). */
 .sources-row--queued {
-  opacity: 0.72;
+  border-style: dashed;
+  border-color: var(--border-strong, var(--border));
+}
+
+.sources-row--queued .sources-row__meta {
+  color: var(--text-dim);
 }
 
 .sources-row__head .sources-row__title {
@@ -5178,6 +5210,29 @@ a.genre-chip {
 .sources-row__order-btns {
   display: inline-flex;
   gap: var(--space-1);
+}
+
+/* Coarse pointers: 44px minimum touch targets across the Sources page
+   (icon-only ↑/↓ buttons also get a 44px minimum width). */
+@media (hover: none), (pointer: coarse) {
+  .sources-page__header-actions .btn,
+  .sources-page__progress .btn,
+  .sources-page__saved .btn,
+  .sources-page__empty .btn,
+  .sources-page__error .btn,
+  .sources-row__order-btns .btn,
+  .sources-row__actions .btn {
+    min-height: 44px;
+  }
+  .sources-page__chip,
+  .sources-page__select,
+  .sources-page .switch--sm {
+    min-height: 44px;
+  }
+  .sources-page .switch--sm,
+  .sources-row__order-btns .btn {
+    min-width: 44px;
+  }
 }
 
 /*

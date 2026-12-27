@@ -11,6 +11,9 @@ import type { DetailedSourceHealth, SourceBenchmarkResult } from '../api/client'
 
 export const SOURCE_BENCHMARK_STORAGE_KEY = 'panel-sources:benchmark:v1';
 
+/** Local preference for the opt-in auto-benchmark on Sources page open. */
+export const SOURCE_AUTO_BENCHMARK_STORAGE_KEY = 'panel-sources:auto-benchmark:v1';
+
 /** Results older than this are flagged stale in the "Last benchmark" line. */
 export const SOURCE_BENCHMARK_STALE_MS = 10 * 60 * 1000;
 
@@ -121,11 +124,59 @@ export function isBenchmarkStale(checkedAt: string | null, now = Date.now()): bo
   return now - time >= SOURCE_BENCHMARK_STALE_MS;
 }
 
+/** Auto-benchmark-on-open preference. Default OFF — the live probe is expensive. */
+export function loadAutoBenchmarkEnabled(): boolean {
+  try {
+    return localStorage.getItem(SOURCE_AUTO_BENCHMARK_STORAGE_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+/** Persist the auto-benchmark preference. Best-effort — storage can be disabled. */
+export function saveAutoBenchmarkEnabled(enabled: boolean): void {
+  try {
+    localStorage.setItem(SOURCE_AUTO_BENCHMARK_STORAGE_KEY, enabled ? 'true' : 'false');
+  } catch {
+    // Private mode / quota / disabled storage: never block the UI.
+  }
+}
+
+export interface AutoBenchmarkCheck {
+  enabled: boolean;
+  probing: boolean;
+  enabledSourceNames: readonly string[];
+  results: Readonly<Record<string, SourceBenchmarkResult>>;
+  now?: number;
+}
+
+/**
+ * True only when auto-benchmark is opted in, no probe is running, there is at
+ * least one enabled source, and some enabled source is missing a result or has
+ * a stale one. Pure so the page effect can re-check against the wall clock.
+ */
+export function shouldAutoBenchmark({
+  enabled,
+  probing,
+  enabledSourceNames,
+  results,
+  now = Date.now(),
+}: AutoBenchmarkCheck): boolean {
+  if (!enabled || probing || enabledSourceNames.length === 0) return false;
+  return enabledSourceNames.some((name) => {
+    const row = results[name];
+    if (!row) return true;
+    return isBenchmarkStale(row.checkedAt, now);
+  });
+}
+
 export interface SourceDiagnosticsInput {
   sources: DetailedSourceHealth[];
   results: Record<string, SourceBenchmarkResult>;
   hidden: ReadonlySet<string>;
   checkedAt: string | null;
+  /** Oldest row timestamp used for the stale flag; defaults to checkedAt. */
+  staleCheckedAt?: string | null;
   healthUpdatedAt: number | null | undefined;
   now?: number;
 }
@@ -139,13 +190,14 @@ export function buildSourceDiagnostics({
   results,
   hidden,
   checkedAt,
+  staleCheckedAt,
   healthUpdatedAt,
   now = Date.now(),
 }: SourceDiagnosticsInput): string {
   const report = {
     generatedAt: new Date(now).toISOString(),
     checkedAt,
-    stale: isBenchmarkStale(checkedAt, now),
+    stale: isBenchmarkStale(staleCheckedAt ?? checkedAt, now),
     healthUpdatedAt:
       typeof healthUpdatedAt === 'number' && healthUpdatedAt > 0
         ? new Date(healthUpdatedAt).toISOString()
