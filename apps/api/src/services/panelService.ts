@@ -707,7 +707,9 @@ export class PanelService {
       stored?.panelRow ??
       (await this.panelCache.findPanelByGlobalId(globalId).catch(() => undefined));
     if (panelRow) {
-      await this.persistChapterList(panelRow.id, nativeId, chapters);
+      // Fire-and-forget like the normal read path — the caller already has
+      // the fresh list; a response must not wait on the DB write.
+      void this.persistChapterList(panelRow.id, nativeId, chapters);
     }
     return chapters;
   }

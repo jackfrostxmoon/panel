@@ -133,6 +133,12 @@ export function ReaderPage() {
   /** In-flight live chapter-list refresh triggered at a chapter boundary. */
   const freshChaptersRef = useRef<Promise<Chapter[]> | null>(null);
   /**
+   * Boundary click awaiting the background chapter-list refresh. The toast
+   * already fired; if the fresh list turns up a new neighbour we hop there
+   * only while the reader is still on the same chapter.
+   */
+  const boundaryHopRef = useRef<{ chapterId: string; dir: 'next' | 'prev' } | null>(null);
+  /**
    * Abort abandoned chapter work on close/hop. Hops reuse this component
    * (only `chapterId` changes), so the cleanup runs for the OLD chapter:
    * its JSON fetch is already settled (harmless no-op cancel) or still in
@@ -647,44 +653,77 @@ export function ReaderPage() {
   const nextChapterId = chapterPages.data?.nextChapterId ?? derivedAdjacent.nextChapterId;
   const prevChapterId = chapterPages.data?.prevChapterId ?? derivedAdjacent.prevChapterId;
 
+  const chapterIdRef = useRef(chapterId);
+  chapterIdRef.current = chapterId;
+  const settingsModeRef = useRef(settings.mode);
+  settingsModeRef.current = settings.mode;
+
   /** Hop to an adjacent chapter. In paged mode the destination lands on a fixed
       page — the next chapter opens at its first page, the previous chapter at
       its last page. In vertical/gallery the exact page the user left off on is
-      restored when they return. */
+      restored when they return. At a cached boundary the toast is immediate
+      while a live chapter-list check runs in the background. */
   const navigateToChapter = useCallback(
-    async (dir: 'next' | 'prev') => {
-      let id = dir === 'next' ? nextChapterId : prevChapterId;
-      if (!id && panelId) {
-        // Both the persisted pages payload and the chapter-list query can be
-        // stale-while-revalidate snapshots taken when this chapter was the
-        // latest. Confirm against a live source chapter list before telling
-        // the user they are at the end, then hop straight to the new neighbour.
-        try {
-          let pending = freshChaptersRef.current;
-          if (!pending) {
-            pending = refreshChapters(panelId).finally(() => {
-              if (freshChaptersRef.current === pending) freshChaptersRef.current = null;
-            });
-            freshChaptersRef.current = pending;
-          }
-          const fresh = await pending;
-          const adjacent = deriveAdjacentChapterIds(fresh, chapterId);
-          id = dir === 'next' ? adjacent.nextChapterId : adjacent.prevChapterId;
-        } catch {
-          // Offline / source unavailable — fall through to the boundary toast.
+    (dir: 'next' | 'prev') => {
+      const id = dir === 'next' ? nextChapterId : prevChapterId;
+      if (id) {
+        if (settings.mode === 'paged') {
+          hardHopToChapter(id, dir === 'next' ? 'first' : 'last');
+        } else {
+          hardHopToChapter(id);
         }
+        return;
       }
-      if (!id) {
+      if (!panelId) {
         toast(
           dir === 'next' ? 'This is the latest chapter.' : 'This is the first chapter.',
           'info',
         );
         return;
       }
-      if (settings.mode === 'paged') {
-        hardHopToChapter(id, dir === 'next' ? 'first' : 'last');
+
+      // The cached pages payload + chapter list might be a stale snapshot from
+      // when this chapter was the latest. Tell the user right away (never
+      // block the toast on a live source scrape), then confirm in the
+      // background and hop straight to a newly added neighbour if one appears.
+      toast(
+        dir === 'next' ? 'This is the latest chapter.' : 'This is the first chapter.',
+        'info',
+      );
+      const pressChapterId = chapterId;
+      const existing = boundaryHopRef.current;
+      if (existing && existing.chapterId === pressChapterId) {
+        // Latest click direction wins for the same chapter.
+        existing.dir = dir;
       } else {
-        hardHopToChapter(id);
+        boundaryHopRef.current = { chapterId: pressChapterId, dir };
+      }
+      let pending = freshChaptersRef.current;
+      if (!pending) {
+        pending = refreshChapters(panelId).finally(() => {
+          if (freshChaptersRef.current === pending) freshChaptersRef.current = null;
+        });
+        freshChaptersRef.current = pending;
+        void pending
+          .then((fresh) => {
+            const intent = boundaryHopRef.current;
+            if (!intent) return;
+            // The user already left this chapter (manual hop / another tab
+            // changed the URL) — don't yank them back to an auto-hop.
+            if (chapterIdRef.current !== intent.chapterId) return;
+            const adjacent = deriveAdjacentChapterIds(fresh, intent.chapterId);
+            const adjacentId = intent.dir === 'next' ? adjacent.nextChapterId : adjacent.prevChapterId;
+            if (!adjacentId) return;
+            boundaryHopRef.current = null;
+            if (settingsModeRef.current === 'paged') {
+              hardHopToChapter(adjacentId, intent.dir === 'next' ? 'first' : 'last');
+            } else {
+              hardHopToChapter(adjacentId);
+            }
+          })
+          .catch(() => {
+            // Offline / source unavailable — the boundary toast already showed.
+          });
       }
     },
     [
@@ -734,7 +773,7 @@ export function ReaderPage() {
         return;
       }
       // At the chapter boundary → hop to the adjacent chapter.
-      void navigateToChapter(intent === 'forward' ? 'next' : 'prev');
+      navigateToChapter(intent === 'forward' ? 'next' : 'prev');
     },
     [page, pageCount, goToPage, navigateToChapter, settings.mode, settings.doublePage, settings.direction, manualStarts, spreadStartPage],
   );
@@ -742,7 +781,7 @@ export function ReaderPage() {
   /* Jump straight to the adjacent chapter (tap zones on the page / vertical & gallery arrows). */
   const goToChapter = useCallback(
     (dir: 'next' | 'prev') => {
-      void navigateToChapter(dir);
+      navigateToChapter(dir);
     },
     [navigateToChapter],
   );
