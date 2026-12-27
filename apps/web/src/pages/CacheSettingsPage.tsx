@@ -1,6 +1,6 @@
 import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { Link } from 'react-router-dom';
-import type { Bookmark, Chapter } from '@panel/shared';
+import type { Bookmark, Chapter, OptimizeImagesStatus } from '@panel/shared';
 import {
   chapterLabel,
   formatBytes,
@@ -17,6 +17,8 @@ import {
   useClearRecentlyViewed,
   useOptimizeCovers,
   useOptimizeCoversStatus,
+  useOptimizeChapters,
+  useOptimizeChaptersStatus,
   useImageCacheTags,
   useImageCacheTagsSize,
   useImageCacheStats,
@@ -315,6 +317,29 @@ const PanelRow = memo(function PanelRow({
   );
 });
 
+/**
+ * Shared live/finished/failed copy for an optimization job snapshot. The
+ * noun lets covers and chapter pages share the exact same progress format.
+ */
+function optimizationStatusLine(
+  status: OptimizeImagesStatus | undefined,
+  noun: string,
+  etaLabel: string | null,
+  finishLabel: string | null,
+): string | null {
+  if (!status || status.state === 'idle') return null;
+  if (status.state === 'running') {
+    return `Optimizing… ${status.processed.toLocaleString()} of ${status.total.toLocaleString()} ${noun} done (${status.converted.toLocaleString()} converted so far).${
+      etaLabel ? ` About ${etaLabel} left${finishLabel ? ` — finishes ~${finishLabel}` : ''}.` : ''
+    }`;
+  }
+  if (status.state === 'done') {
+    const skipped = status.skippedOptimal + status.skippedAnimated + status.skippedError;
+    return `Done: ${status.converted.toLocaleString()} converted, ${skipped.toLocaleString()} skipped, ${formatBytes(status.bytesBefore - status.bytesAfter)} saved.`;
+  }
+  return `Optimization failed: ${status.error ?? 'unknown error'}.`;
+}
+
 export function CacheSettingsPage() {
   useDocumentTitle('Image cache');
   const { toast } = useToast();
@@ -493,27 +518,40 @@ const [panelQuery, setPanelQuery] = useState('');
   const isPending =
     clearMutation.isPending || clearByTagMutation.isPending || pruneLegacyMutation.isPending;
 
-  const optimizeMutation = useOptimizeCovers();
-  const optimizeStatusQuery = useOptimizeCoversStatus();
-  const optimizing = optimizeStatusQuery.data?.state === 'running';
-  /** Server-derived countdown for the running job, plus the wall-clock finish it implies. */
-  const optimizeEtaMs = optimizeStatusQuery.data?.etaMs ?? null;
-  const optimizeEtaLabel = formatDuration(optimizeEtaMs);
-  const optimizeFinishLabel =
-    optimizeEtaMs === null
+  const optimizeCoversMutation = useOptimizeCovers();
+  const optimizeCoversStatusQuery = useOptimizeCoversStatus();
+  const optimizeChaptersMutation = useOptimizeChapters();
+  const optimizeChaptersStatusQuery = useOptimizeChaptersStatus();
+  const optimizingCovers = optimizeCoversStatusQuery.data?.state === 'running';
+  const optimizingChapters = optimizeChaptersStatusQuery.data?.state === 'running';
+  const optimizingAny = optimizingCovers || optimizingChapters;
+
+  /** Server-derived countdown for each running job, plus the wall-clock finish it implies. */
+  const coversEtaMs = optimizeCoversStatusQuery.data?.etaMs ?? null;
+  const coversEtaLabel = formatDuration(coversEtaMs);
+  const coversFinishLabel =
+    coversEtaMs === null
       ? null
-      : formatClockTime(new Date(Date.now() + optimizeEtaMs).toISOString());
-  /** Net bytes saved by the last (or current) run while it is running; null when idle. */
-  const [pendingOptimize, setPendingOptimize] = useState(false);
-  /* When the job transitions running → done, refresh the same queries the
+      : formatClockTime(new Date(Date.now() + coversEtaMs).toISOString());
+  const chaptersEtaMs = optimizeChaptersStatusQuery.data?.etaMs ?? null;
+  const chaptersEtaLabel = formatDuration(chaptersEtaMs);
+  const chaptersFinishLabel =
+    chaptersEtaMs === null
+      ? null
+      : formatClockTime(new Date(Date.now() + chaptersEtaMs).toISOString());
+
+  const [pendingOptimizeCovers, setPendingOptimizeCovers] = useState(false);
+  const [pendingOptimizeChapters, setPendingOptimizeChapters] = useState(false);
+
+  /* When a job transitions running → done, refresh the same queries the
      clear actions refresh and tell the user what was saved. Kept in a ref of
      the previous state so it fires once per transition, not per render. */
-  const prevOptimizeState = useRef<string | undefined>(undefined);
+  const prevCoversOptimizeState = useRef<string | undefined>(undefined);
   useEffect(() => {
-    const s = optimizeStatusQuery.data?.state;
-    if (s !== prevOptimizeState.current) {
-      if (prevOptimizeState.current === 'running' && s === 'done' && optimizeStatusQuery.data) {
-        const d = optimizeStatusQuery.data;
+    const s = optimizeCoversStatusQuery.data?.state;
+    if (s !== prevCoversOptimizeState.current) {
+      if (prevCoversOptimizeState.current === 'running' && s === 'done' && optimizeCoversStatusQuery.data) {
+        const d = optimizeCoversStatusQuery.data;
         const saved = d.bytesBefore - d.bytesAfter;
         const skipped = d.skippedOptimal + d.skippedAnimated + d.skippedError;
         toast(
@@ -521,12 +559,32 @@ const [panelQuery, setPanelQuery] = useState('');
           'success',
         );
         refetchAllRef.current();
-      } else if (prevOptimizeState.current === 'running' && s === 'error') {
-        toast(optimizeStatusQuery.data?.error ?? 'Cover optimization failed.', 'error');
+      } else if (prevCoversOptimizeState.current === 'running' && s === 'error') {
+        toast(optimizeCoversStatusQuery.data?.error ?? 'Cover optimization failed.', 'error');
       }
-      prevOptimizeState.current = s;
+      prevCoversOptimizeState.current = s;
     }
-  }, [optimizeStatusQuery.data, toast]);
+  }, [optimizeCoversStatusQuery.data, toast]);
+
+  const prevChaptersOptimizeState = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    const s = optimizeChaptersStatusQuery.data?.state;
+    if (s !== prevChaptersOptimizeState.current) {
+      if (prevChaptersOptimizeState.current === 'running' && s === 'done' && optimizeChaptersStatusQuery.data) {
+        const d = optimizeChaptersStatusQuery.data;
+        const saved = d.bytesBefore - d.bytesAfter;
+        const skipped = d.skippedOptimal + d.skippedAnimated + d.skippedError;
+        toast(
+          `Optimized ${d.converted.toLocaleString()} chapter ${d.converted === 1 ? 'page' : 'pages'} — ${formatBytes(saved)} saved${skipped > 0 ? `, ${skipped.toLocaleString()} skipped` : ''}.`,
+          'success',
+        );
+        refetchAllRef.current();
+      } else if (prevChaptersOptimizeState.current === 'running' && s === 'error') {
+        toast(optimizeChaptersStatusQuery.data?.error ?? 'Chapter optimization failed.', 'error');
+      }
+      prevChaptersOptimizeState.current = s;
+    }
+  }, [optimizeChaptersStatusQuery.data, toast]);
 
   // Per-kind breakdown. The stats endpoint always returns both kinds.
   const cover = stats.data?.cover ?? { entryCount: 0, totalBytes: 0 };
@@ -600,12 +658,21 @@ const [panelQuery, setPanelQuery] = useState('');
     }
   }
 
-  async function doOptimize() {
+  async function doOptimizeCovers() {
     try {
-      await optimizeMutation.mutateAsync();
+      await optimizeCoversMutation.mutateAsync();
       // The heavy lifting runs server-side; useOptimizeCoversStatus polls it.
     } catch (error) {
-      toast(error instanceof Error ? error.message : 'Could not start optimization.', 'error');
+      toast(error instanceof Error ? error.message : 'Could not start cover optimization.', 'error');
+    }
+  }
+
+  async function doOptimizeChapters() {
+    try {
+      await optimizeChaptersMutation.mutateAsync();
+      // The heavy lifting runs server-side; useOptimizeChaptersStatus polls it.
+    } catch (error) {
+      toast(error instanceof Error ? error.message : 'Could not start chapter optimization.', 'error');
     }
   }
 
@@ -895,6 +962,19 @@ const [panelQuery, setPanelQuery] = useState('');
     );
   }
 
+  const coverOptimizeStatus = optimizationStatusLine(
+    optimizeCoversStatusQuery.data,
+    'covers',
+    coversEtaLabel,
+    coversFinishLabel,
+  );
+  const chapterOptimizeStatus = optimizationStatusLine(
+    optimizeChaptersStatusQuery.data,
+    'chapter pages',
+    chaptersEtaLabel,
+    chaptersFinishLabel,
+  );
+
   if (stats.isError) {
     return (
       <div className="page cache-settings" aria-labelledby="cache-settings-title">
@@ -1070,20 +1150,22 @@ const [panelQuery, setPanelQuery] = useState('');
 
           <section className="cache-settings__section" aria-labelledby="cache-optimize-heading">
             <header className="section-header">
-              <h2 id="cache-optimize-heading" className="section-title">Optimize covers</h2>
+              <h2 id="cache-optimize-heading" className="section-title">Optimize images</h2>
             </header>
             <p className="cache-settings__help">
-              Re-encode every cached cover to WebP: PNG sources losslessly, JPEGs at q85
-              (visually indistinguishable). Animated and undecodable files are skipped and
-              reported, never flattened. Originals are replaced in place; chapter pages are
-              untouched. Covers fetched later stay unconverted until you run this again.
+              Re-encode cached covers and chapter pages to WebP: PNG sources losslessly,
+              JPEGs at q85 (visually indistinguishable). Animated and undecodable files
+              are skipped and reported, never flattened. Originals are replaced in place,
+              and files that would not shrink are kept. New chapter pages are optimized
+              automatically as they are cached; covers fetched later stay unconverted
+              until you run this again.
             </p>
             <div className="cache-settings__actions-grid">
               <button
                 type="button"
                 className="cache-settings__action"
-                disabled={isPending || optimizing || optimizeMutation.isPending || cover.entryCount === 0}
-                onClick={() => setPendingOptimize(true)}
+                disabled={isPending || optimizingAny || optimizeCoversMutation.isPending || cover.entryCount === 0}
+                onClick={() => setPendingOptimizeCovers(true)}
                 aria-label={`Optimize ${cover.entryCount} cached cover images`}
               >
                 <span className="cache-settings__action-head">
@@ -1091,29 +1173,41 @@ const [panelQuery, setPanelQuery] = useState('');
                   <IconCompress size={16} aria-hidden="true" />
                 </span>
                 <span className="cache-settings__action-meta">
-                  {optimizing && optimizeStatusQuery.data
-                    ? `Processing ${optimizeStatusQuery.data.processed.toLocaleString()} / ${optimizeStatusQuery.data.total.toLocaleString()}${
-                        optimizeEtaLabel ? ` · ~${optimizeEtaLabel} left` : '…'
+                  {optimizingCovers && optimizeCoversStatusQuery.data
+                    ? `Processing ${optimizeCoversStatusQuery.data.processed.toLocaleString()} / ${optimizeCoversStatusQuery.data.total.toLocaleString()}${
+                        coversEtaLabel ? ` · ~${coversEtaLabel} left` : '…'
                       }`
                     : `${cover.entryCount.toLocaleString()} files · ${formatBytes(cover.totalBytes)}`}
                 </span>
               </button>
+              <button
+                type="button"
+                className="cache-settings__action"
+                disabled={isPending || optimizingAny || optimizeChaptersMutation.isPending || chapter.entryCount === 0}
+                onClick={() => setPendingOptimizeChapters(true)}
+                aria-label={`Optimize ${chapter.entryCount} cached chapter pages`}
+              >
+                <span className="cache-settings__action-head">
+                  <span className="cache-settings__action-title">Optimize chapter pages</span>
+                  <IconCompress size={16} aria-hidden="true" />
+                </span>
+                <span className="cache-settings__action-meta">
+                  {optimizingChapters && optimizeChaptersStatusQuery.data
+                    ? `Processing ${optimizeChaptersStatusQuery.data.processed.toLocaleString()} / ${optimizeChaptersStatusQuery.data.total.toLocaleString()}${
+                        chaptersEtaLabel ? ` · ~${chaptersEtaLabel} left` : '…'
+                      }`
+                    : `${chapter.entryCount.toLocaleString()} files · ${formatBytes(chapter.totalBytes)}`}
+                </span>
+              </button>
             </div>
-            {optimizeStatusQuery.data && optimizeStatusQuery.data.state !== 'idle' ? (
+            {coverOptimizeStatus ? (
               <p className="cache-settings__limit-meta" aria-live="polite">
-                {optimizeStatusQuery.data.state === 'running'
-                  ? `Optimizing… ${optimizeStatusQuery.data.processed.toLocaleString()} of ${optimizeStatusQuery.data.total.toLocaleString()} covers done (${optimizeStatusQuery.data.converted.toLocaleString()} converted so far).${
-                      optimizeEtaLabel
-                        ? ` About ${optimizeEtaLabel} left${optimizeFinishLabel ? ` — finishes ~${optimizeFinishLabel}` : ''}.`
-                        : ''
-                    }`
-                  : optimizeStatusQuery.data.state === 'done'
-                    ? `Done: ${optimizeStatusQuery.data.converted.toLocaleString()} converted, ${(
-                        optimizeStatusQuery.data.skippedOptimal +
-                        optimizeStatusQuery.data.skippedAnimated +
-                        optimizeStatusQuery.data.skippedError
-                      ).toLocaleString()} skipped, ${formatBytes(optimizeStatusQuery.data.bytesBefore - optimizeStatusQuery.data.bytesAfter)} saved.`
-                    : `Optimization failed: ${optimizeStatusQuery.data.error ?? 'unknown error'}.`}
+                {coverOptimizeStatus}
+              </p>
+            ) : null}
+            {chapterOptimizeStatus ? (
+              <p className="cache-settings__limit-meta" aria-live="polite">
+                {chapterOptimizeStatus}
               </p>
             ) : null}
           </section>
@@ -1400,16 +1494,29 @@ const [panelQuery, setPanelQuery] = useState('');
       />
 
       <ConfirmDialog
-        open={pendingOptimize}
+        open={pendingOptimizeCovers}
         title="Optimize cached covers?"
         message={`This re-encodes ${cover.entryCount.toLocaleString()} cover file(s) (${formatBytes(cover.totalBytes)}) to WebP — PNGs losslessly, JPEGs visually losslessly (q85). Animated and undecodable files are skipped, and files that would not shrink are kept. Every image can always be re-fetched from the source.`}
         confirmLabel="Optimize"
         cancelLabel="Cancel"
         onConfirm={() => {
-          setPendingOptimize(false);
-          void doOptimize();
+          setPendingOptimizeCovers(false);
+          void doOptimizeCovers();
         }}
-        onCancel={() => setPendingOptimize(false)}
+        onCancel={() => setPendingOptimizeCovers(false)}
+      />
+
+      <ConfirmDialog
+        open={pendingOptimizeChapters}
+        title="Optimize cached chapter pages?"
+        message={`This re-encodes ${chapter.entryCount.toLocaleString()} chapter page file(s) (${formatBytes(chapter.totalBytes)}) to WebP — PNGs losslessly, JPEGs visually losslessly (q85). Animated and undecodable files are skipped, and files that would not shrink are kept. New chapter pages are already optimized automatically; this catches files cached before that. Every image can always be re-fetched from the source.`}
+        confirmLabel="Optimize"
+        cancelLabel="Cancel"
+        onConfirm={() => {
+          setPendingOptimizeChapters(false);
+          void doOptimizeChapters();
+        }}
+        onCancel={() => setPendingOptimizeChapters(false)}
       />
 
       {drillPanel ? (

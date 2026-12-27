@@ -388,22 +388,22 @@ export interface UpsertReadingListInput {
   sourceUrl: string;
 }
 
-/** Lifecycle of the bulk cover re-encode job (`/api/optimize-covers`). */
-export type OptimizeCoversState = 'idle' | 'running' | 'done' | 'error';
+/** Lifecycle of a bulk image re-encode job (`/api/optimize-covers`, `/api/optimize-chapters`). */
+export type OptimizeImagesState = 'idle' | 'running' | 'done' | 'error';
 
 /**
- * Status snapshot of the cover-optimization job. Read via
- * GET /api/optimize-covers (polled by the cache-settings page while a run
- * is active); POST /api/optimize-covers starts a new run and returns
- * 409 while one is already in flight.
+ * Status snapshot of a bulk image-optimization job (covers or chapter pages).
+ * Read via GET /api/optimize-covers or GET /api/optimize-chapters (polled by
+ * the cache-settings page while a run is active); POST to the same route
+ * starts a new run and returns 409 while that kind is already in flight.
  *
  * `bytesBefore`/`bytesAfter` account for every file that went through the
  * pipeline, but not for ones that could not even be stat'd. Skipped files
  * still count toward `bytesAfter` at their unchanged size, so
  * `bytesBefore - bytesAfter` is always the net disk saved.
  */
-export interface OptimizeCoversStatus {
-  state: OptimizeCoversState;
+export interface OptimizeImagesStatus {
+  state: OptimizeImagesState;
   /** ISO timestamp the current/last run started, or null before the first run. */
   startedAt: string | null;
   /** ISO timestamp the last run finished (done or error), or null. */
@@ -414,7 +414,7 @@ export interface OptimizeCoversStatus {
    * have been processed to give a stable rate.
    */
   etaMs: number | null;
-  /** Cover files scheduled for the current/last run. */
+  /** Image files scheduled for the current/last run. */
   total: number;
   /** Files fully processed so far (converted or skipped). */
   processed: number;
@@ -433,4 +433,8 @@ export interface OptimizeCoversStatus {
   /** Set when state is 'error' (the per-file errors are logged, not surfaced). */
   error: string | null;
 }
+
+/** Backwards-compatible aliases for the cover-only names. */
+export type OptimizeCoversState = OptimizeImagesState;
+export type OptimizeCoversStatus = OptimizeImagesStatus;
 

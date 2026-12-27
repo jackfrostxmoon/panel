@@ -4,6 +4,7 @@ import { basename as pathBasename } from 'node:path';
 import { existsSync, readFileSync, statfsSync } from 'node:fs';
 import { dirname, join, extname } from 'node:path';
 import type { PanelSource } from '@panel/shared';
+import { optimizeImageFile } from './imageOptimize.js';
 
 export type ImageKind = 'cover' | 'chapter';
 
@@ -1085,37 +1086,67 @@ export class ImageCache {
       return { filename, relPath, finalPath: join(dir, filename) };
     };
 
-    // Preferred: stream upstream bytes straight to a staging file — only
-    // one network chunk is ever held in heap, no matter the image size.
-    if (fetcher.streamed) {
-      const staging = join(dir, `.staging-${randomUUID()}.bin`);
-      const { bytes, contentType } = await fetcher.streamed(staging, signal);
-      const { relPath, finalPath } = layout(contentType);
+    // Fetch upstream bytes into a staging file (streamed when available —
+    // only one network chunk is ever held in heap — else the buffered fetch
+    // written out). Chapter pages are then optimized before the final
+    // rename, so every newly cached chapter image is WebP whenever that saves
+    // space — the same policy as the manual optimizer.
+    const staging = join(dir, `.staging-${randomUUID()}.bin`);
+    let optimizedStaging: string | null = null;
+    try {
+      let upstreamBytes: number;
+      let upstreamContentType: string | null;
+      if (fetcher.streamed) {
+        const fetched = await fetcher.streamed(staging, signal);
+        upstreamBytes = fetched.bytes;
+        upstreamContentType = fetched.contentType;
+      } else {
+        // Legacy buffered path for sources without streaming.
+        const fetched = await fetcher.buffered(signal);
+        // Zero-copy view: `Buffer.from(arrayBuffer)` would duplicate the whole
+        // image in heap (the fetcher already holds the ArrayBuffer).
+        // `writeFile` accepts the Uint8Array view directly.
+        await writeFile(staging, new Uint8Array(fetched.bytes));
+        upstreamBytes = fetched.bytes.byteLength;
+        upstreamContentType = fetched.contentType;
+      }
+
+      let finalStaging = staging;
+      let finalContentType = upstreamContentType;
+      let finalBytes = upstreamBytes;
+
+      if (kind === 'chapter') {
+        const webpStaging = join(dir, `.staging-${randomUUID()}.webp`);
+        optimizedStaging = webpStaging;
+        try {
+          const result = await optimizeImageFile(staging, webpStaging);
+          if (result.status === 'converted') {
+            finalStaging = webpStaging;
+            finalContentType = 'image/webp';
+            finalBytes = result.bytesAfter;
+          }
+        } catch {
+          // Automatic optimization is best-effort; an unexpected failure
+          // must never break the fetch — keep the original staged bytes.
+          await rm(webpStaging, { force: true }).catch(() => {});
+        }
+      }
+
+      const { relPath, finalPath } = layout(finalContentType);
       await rm(finalPath, { force: true });
-      await rename(staging, finalPath);
+      await rename(finalStaging, finalPath);
+      // Mirror the new file into the in-memory index so the next read is
+      // a hashmap hit instead of a directory scan (see readFromDisk).
+      // Skip when the index hasn't been warmed yet — the first walk
+      // will pick this file up naturally. (Numbered pages resolve through
+      // their folder path rather than the index, so they are not tracked.)
       this.indexWrite(relPath);
       await this.maybeEvict();
-      return { url, path: finalPath, bytes, contentType };
+      return { url, path: finalPath, bytes: finalBytes, contentType: finalContentType };
+    } finally {
+      await rm(staging, { force: true }).catch(() => {});
+      if (optimizedStaging) await rm(optimizedStaging, { force: true }).catch(() => {});
     }
-
-    // Legacy buffered path for sources without streaming.
-    const { bytes, contentType } = await fetcher.buffered(signal);
-    const { filename, relPath, finalPath } = layout(contentType);
-    const tmpPath = join(dir, `${filename}.tmp`);
-    // Zero-copy view: `Buffer.from(arrayBuffer)` would duplicate the whole
-    // image in heap (the fetcher already holds the ArrayBuffer). `writeFile`
-    // accepts the Uint8Array view directly.
-    await writeFile(tmpPath, new Uint8Array(bytes));
-    await rm(finalPath, { force: true });
-    await rename(tmpPath, finalPath);
-    // Mirror the new file into the in-memory index so the next read is
-    // a hashmap hit instead of a directory scan (see readFromDisk).
-    // Skip when the index hasn't been warmed yet — the first walk
-    // will pick this file up naturally. (Numbered pages resolve through
-    // their folder path rather than the index, so they are not tracked.)
-    this.indexWrite(relPath);
-    await this.maybeEvict();
-    return { url, path: finalPath, bytes: bytes.byteLength, contentType };
   }
 
   /**
@@ -1558,17 +1589,18 @@ export class ImageCache {
   }
 
   /**
-   * Root-relative paths of every cover file on disk (folder-organized or
-   * flat, legacy included). Read-only counterpart to `clear('cover')`'s
-   * enumeration walk; used by the cover optimizer to schedule re-encodes.
+   * Root-relative paths of every cached file of one kind on disk
+   * (folder-organized or flat, legacy included). Read-only counterpart to
+   * `clear(kind)`'s enumeration walk; used by the image optimizers to
+   * schedule re-encodes.
    */
-  async listCoverFiles(signal?: AbortSignal): Promise<string[]> {
+  async listFilesByKind(kind: ImageKind, signal?: AbortSignal): Promise<string[]> {
     await this.ensureDirs();
     signal?.throwIfAborted();
     const matching: string[] = [];
     for (const rel of await this.listFiles(signal)) {
       const e = pathBasename(rel);
-      if (this.fileKind(rel, e) !== 'cover') continue;
+      if (this.fileKind(rel, e) !== kind) continue;
       matching.push(rel);
     }
     return matching;
@@ -1581,7 +1613,7 @@ export class ImageCache {
    * old path is removed first from the in-memory indexes, the new one is
    * added; the size/tag memos are invalidated but NOTHING else is flushed —
    * unlike `dropMemoryIndex`, this keeps in-flight fetch state intact.
-   * Used by the cover optimizer.
+   * Used by the image optimizers.
    */
   async swapFile(oldRel: string, newRel: string, stagingAbs: string): Promise<void> {
     const newAbs = join(this.deps.dir, newRel);

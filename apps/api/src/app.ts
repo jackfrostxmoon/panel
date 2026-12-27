@@ -50,9 +50,9 @@ import { cacheSettingsRoutes } from './routes/cache-settings.js';
 import { deviceRoutes } from './routes/devices.js';
 import { sourceOrderRoutes } from './routes/source-order.js';
 import { memoryFlushRoutes } from './routes/memory-flush.js';
-import { optimizeCoversRoutes } from './routes/optimize-covers.js';
+import { optimizeImagesRoutes } from './routes/optimize-images.js';
 import { ImageCache } from './lib/imageCache.js';
-import { CoverOptimizer } from './lib/coverOptimizer.js';
+import { ImageOptimizer } from './lib/imageOptimizer.js';
 import { panelFolderName, folderTagHash, chapterFolderName, formatChapterLabel } from './lib/imageCacheFolders.js';
 import { PrefetchWorker } from './lib/prefetchWorker.js';
 
@@ -152,7 +152,10 @@ export function createApp({ config, db, registry }: AppDeps): BuiltApp {
   // Constructed here, started by index.ts (never auto-started — test
   // apps get the routes without a background loop).
   const prefetchWorker = new PrefetchWorker({ db, registry, imageCache, panelService });
-  const coverOptimizer = new CoverOptimizer(imageCache, config.imageCache.dir);
+  const coverOptimizer = new ImageOptimizer(imageCache, config.imageCache.dir, 'cover');
+  // Chapter caches hold far more files than covers; allow a small bounded
+  // worker pool so a large library finishes in reasonable time.
+  const chapterOptimizer = new ImageOptimizer(imageCache, config.imageCache.dir, 'chapter', 2);
 
   const app = new Hono();
 
@@ -268,7 +271,8 @@ export function createApp({ config, db, registry }: AppDeps): BuiltApp {
   app.route('/api/source-order', sourceOrderRoutes());
   app.route('/api/recently-viewed', recentlyViewedRoutes(recentlyViewedService));
   app.route('/api/memory-flush', memoryFlushRoutes(panelService, imageCache));
-  app.route('/api/optimize-covers', optimizeCoversRoutes(coverOptimizer));
+  app.route('/api/optimize-covers', optimizeImagesRoutes(coverOptimizer));
+  app.route('/api/optimize-chapters', optimizeImagesRoutes(chapterOptimizer));
 
   return { app, prefetchWorker, panelService, imageCache };
 }

@@ -44,7 +44,7 @@ import type {
   TagWithPanel,
   UpdateBookmarkFolderInput,
   UpsertReadingListInput,
-  OptimizeCoversStatus,
+  OptimizeImagesStatus,
 } from '@panel/shared';
 import { log as rootLog } from '../lib/logger';
 import { isIncognito } from '../utils/incognito';
@@ -116,6 +116,8 @@ export const queryKeys = {
   imageCacheStats: () => ['imageCache', 'stats'] as const,
   /** Status of the bulk cover re-encode job (polled while it runs). */
   optimizeCoversStatus: () => ['optimizeCovers', 'status'] as const,
+  /** Status of the bulk chapter-page re-encode job (polled while it runs). */
+  optimizeChaptersStatus: () => ['optimizeChapters', 'status'] as const,
   /** Custom size-limit override for the on-disk image cache. */
   imageCacheLimit: () => ['imageCache', 'limit'] as const,
   /** Upstream-fetch concurrency override for the image proxy. */
@@ -1836,9 +1838,37 @@ export function useOptimizeCovers() {
  * page doesn't need to thread a `running` flag down.
  */
 export function useOptimizeCoversStatus() {
-  return useQuery<OptimizeCoversStatus, ApiClientError>({
+  return useQuery<OptimizeImagesStatus, ApiClientError>({
     queryKey: queryKeys.optimizeCoversStatus(),
     queryFn: ({ signal }) => api.getOptimizeCoversStatus(signal),
+    refetchInterval: (query) => (query.state.data?.state === 'running' ? 1_500 : false),
+    staleTime: 0,
+  });
+}
+
+/**
+ * Start the bulk chapter-page re-encode job. Same server-side background
+ * model as `useOptimizeCovers`; poll `useOptimizeChaptersStatus` until it
+ * reports `done` (or `error`).
+ */
+export function useOptimizeChapters() {
+  const queryClient = useQueryClient();
+  return useMutation<{ started: true }, ApiClientError, void>({
+    mutationFn: () => api.startOptimizeChapters(),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.optimizeChaptersStatus() });
+    },
+  });
+}
+
+/**
+ * Status of the chapter-page optimization job. Self-polls every 1.5s while
+ * the last-known state is `running` (and goes quiet otherwise).
+ */
+export function useOptimizeChaptersStatus() {
+  return useQuery<OptimizeImagesStatus, ApiClientError>({
+    queryKey: queryKeys.optimizeChaptersStatus(),
+    queryFn: ({ signal }) => api.getOptimizeChaptersStatus(signal),
     refetchInterval: (query) => (query.state.data?.state === 'running' ? 1_500 : false),
     staleTime: 0,
   });

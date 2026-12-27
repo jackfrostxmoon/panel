@@ -1,10 +1,11 @@
 import { Hono } from 'hono';
 import { ErrorCodes, ok } from '@panel/shared';
 import { AppError } from '../lib/errors.js';
-import type { CoverOptimizer } from '../lib/coverOptimizer.js';
+import type { ImageOptimizer } from '../lib/imageOptimizer.js';
 
 /**
- * Bulk cover re-encoding for the on-disk image cache.
+ * Bulk image re-encoding for the on-disk image cache. Mounted once per kind
+ * (`/api/optimize-covers`, `/api/optimize-chapters`).
  *
  * POST starts the job (202-style: it returns immediately; the heavy lifting
  * continues in the background) and 409s while a run is already in flight.
@@ -12,7 +13,7 @@ import type { CoverOptimizer } from '../lib/coverOptimizer.js';
  * state lives in memory only — a restart resets it to `idle`, which is
  * correct: nothing in the cache needs "finishing" after a restart.
  */
-export function optimizeCoversRoutes(optimizer: CoverOptimizer): Hono {
+export function optimizeImagesRoutes(optimizer: ImageOptimizer): Hono {
   const app = new Hono();
 
   app.get('/', (c) => {
@@ -23,7 +24,7 @@ export function optimizeCoversRoutes(optimizer: CoverOptimizer): Hono {
     if (optimizer.isRunning()) {
       throw new AppError(
         ErrorCodes.VALIDATION_ERROR,
-        'Cover optimization is already running.',
+        'Image optimization is already running.',
         undefined,
         409,
       );

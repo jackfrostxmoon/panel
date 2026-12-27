@@ -53,7 +53,7 @@ import type {
   CachePageSettings,
   SourceOrderSettings,
   SearchMode,
-  OptimizeCoversStatus,
+  OptimizeImagesStatus,
 } from '@panel/shared';
 
 /**
@@ -701,16 +701,22 @@ export const api = {
     ),
 
   /**
-   * Bulk cover optimization. `POST` kicks off the server-side job (it runs
-   * in the background; 409 while one is already running) and returns
-   * immediately; `GET` reports the status snapshot the cache-settings page
-   * polls to render progress.
+   * Bulk image optimization. `POST` kicks off the server-side job for one
+   * kind (`cover` or `chapter`; it runs in the background, 409 while that
+   * kind is already running) and returns immediately; `GET` reports the
+   * status snapshot the cache-settings page polls to render progress.
    */
   startOptimizeCovers: () =>
     request<{ started: true }>('/api/optimize-covers', { method: 'POST' }),
 
   getOptimizeCoversStatus: (signal?: AbortSignal) =>
-    request<OptimizeCoversStatus>('/api/optimize-covers', { signal }),
+    request<OptimizeImagesStatus>('/api/optimize-covers', { signal }),
+
+  startOptimizeChapters: () =>
+    request<{ started: true }>('/api/optimize-chapters', { method: 'POST' }),
+
+  getOptimizeChaptersStatus: (signal?: AbortSignal) =>
+    request<OptimizeImagesStatus>('/api/optimize-chapters', { signal }),
 
   /**
    * Purge the on-disk cache of proxied images. `what` selects covers,
