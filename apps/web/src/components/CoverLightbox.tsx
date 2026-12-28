@@ -25,10 +25,11 @@ interface Size {
  * genuinely bigger image — you scroll to see the rest of it. Range is
  * 100%–600%.
  *
- * Interactions: wheel zooms toward the cursor, the −/+ buttons (and the
- * percentage button to reset) zoom around the center, double-click toggles
- * fit ↔ 250%, and dragging pans while zoomed in. The ✕ button, Escape, or
- * clicking the padding outside the image close the lightbox.
+ * Interactions: wheel zooms toward the cursor, pinch (two touch pointers)
+ * zooms around the fingers' midpoint, the −/+ buttons (and the percentage
+ * button to reset) zoom around the center, double-click toggles fit ↔ 250%,
+ * and dragging pans while zoomed in. The ✕ button, Escape, or clicking the
+ * padding outside the image close the lightbox.
  */
 export function CoverLightbox({
   title,
@@ -50,6 +51,14 @@ export function CoverLightbox({
   }));
   const [panning, setPanning] = useState(false);
   const panRef = useRef<{ pointer: Point; scroll: Point } | null>(null);
+  const scaleRef = useRef(scale);
+  scaleRef.current = scale;
+  /** Active touch pointers, for pinch gestures. */
+  const pointersRef = useRef<Map<number, Point>>(new Map());
+  /** Baseline captured when the second finger lands: start distance, start scale. */
+  const pinchRef = useRef<{ distance: number; scale: number } | null>(null);
+  /** Suppresses the click-to-close after a multi-touch pinch ends. */
+  const suppressClickRef = useRef(false);
   /** Set during a zoom gesture; consumed in useLayoutEffect to keep the image point under the cursor stationary. */
   const anchorRef = useRef<{ ix: number; iy: number; clientX: number; clientY: number } | null>(null);
   /** Controls auto-hide: visible until IDLE_MS pass without pointer movement. */
@@ -126,7 +135,7 @@ export function CoverLightbox({
   const zoomTo = useCallback(
     (nextRaw: number, clientPoint?: Point) => {
       const next = Math.min(MAX_SCALE, Math.max(MIN_SCALE, nextRaw));
-      if (next === scale) return;
+      if (next === scaleRef.current) return;
       const stage = stageRef.current;
       const rect = stage?.getBoundingClientRect();
       const fallback = rect
@@ -136,9 +145,10 @@ export function CoverLightbox({
       const ix = rect && rect.width > 0 ? Math.min(1, Math.max(0, (point.x - rect.left) / rect.width)) : 0.5;
       const iy = rect && rect.height > 0 ? Math.min(1, Math.max(0, (point.y - rect.top) / rect.height)) : 0.5;
       anchorRef.current = { ix, iy, clientX: point.x, clientY: point.y };
+      scaleRef.current = next;
       setScale(next);
     },
-    [scale],
+    [],
   );
 
   // Wheel zoom needs a non-passive listener so the page behind doesn't scroll.
@@ -155,18 +165,49 @@ export function CoverLightbox({
     return () => overlay.removeEventListener('wheel', onWheel);
   }, [scale, zoomTo, showControls]);
 
-  const handlePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
-    showControls();
-    if (event.button !== 0 || scale <= 1) return;
-    if ((event.target as HTMLElement).closest('button')) return;
+  const beginPan = (pointerId: number, point: Point) => {
     const overlay = overlayRef.current;
     if (!overlay) return;
-    overlay.setPointerCapture(event.pointerId);
+    overlay.setPointerCapture(pointerId);
     panRef.current = {
-      pointer: { x: event.clientX, y: event.clientY },
+      pointer: point,
       scroll: { x: overlay.scrollLeft, y: overlay.scrollTop },
     };
     setPanning(true);
+  };
+
+  const handlePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+    showControls();
+    if ((event.target as HTMLElement).closest('button')) return;
+
+    if (event.pointerType === 'touch') {
+      const overlay = overlayRef.current;
+      if (!overlay) return;
+      overlay.setPointerCapture(event.pointerId);
+      const point = { x: event.clientX, y: event.clientY };
+      pointersRef.current.set(event.pointerId, point);
+      if (pointersRef.current.size === 1) suppressClickRef.current = false;
+      if (pointersRef.current.size >= 2) {
+        // Second finger: switch from panning to pinch zoom.
+        suppressClickRef.current = true;
+        panRef.current = null;
+        setPanning(false);
+        const [a, b] = Array.from(pointersRef.current.values());
+        if (a && b) {
+          pinchRef.current = {
+            distance: Math.hypot(b.x - a.x, b.y - a.y) || 1,
+            scale: scaleRef.current,
+          };
+        }
+      } else if (scaleRef.current > 1) {
+        beginPan(event.pointerId, point);
+      }
+      return;
+    }
+
+    suppressClickRef.current = false;
+    if (event.button !== 0 || scaleRef.current <= 1) return;
+    beginPan(event.pointerId, { x: event.clientX, y: event.clientY });
   };
 
   const handlePointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
@@ -176,6 +217,21 @@ export function CoverLightbox({
       lastMoveRef.current = now;
       showControls();
     }
+
+    if (event.pointerType === 'touch' && pointersRef.current.has(event.pointerId)) {
+      pointersRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      const pinch = pinchRef.current;
+      if (pinch && pointersRef.current.size >= 2) {
+        const [a, b] = Array.from(pointersRef.current.values());
+        if (a && b) {
+          const distance = Math.hypot(b.x - a.x, b.y - a.y);
+          const midpoint = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+          zoomTo(pinch.scale * (distance / pinch.distance), midpoint);
+        }
+        return;
+      }
+    }
+
     const pan = panRef.current;
     const overlay = overlayRef.current;
     if (!pan || !overlay) return;
@@ -183,7 +239,22 @@ export function CoverLightbox({
     overlay.scrollTop = pan.scroll.y - (event.clientY - pan.pointer.y);
   };
 
-  const endPan = () => {
+  const endPointer = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (event.pointerType === 'touch') {
+      pointersRef.current.delete(event.pointerId);
+      if (pointersRef.current.size < 2) {
+        // Pinch over. Keep panning with the remaining finger if still zoomed.
+        const wasPinching = pinchRef.current !== null;
+        pinchRef.current = null;
+        panRef.current = null;
+        setPanning(false);
+        if (wasPinching && pointersRef.current.size === 1 && scaleRef.current > 1) {
+          const remaining = Array.from(pointersRef.current.entries())[0];
+          if (remaining) beginPan(remaining[0], remaining[1]);
+        }
+        return;
+      }
+    }
     panRef.current = null;
     setPanning(false);
   };
@@ -204,6 +275,10 @@ export function CoverLightbox({
         aria-modal="true"
         aria-label={`Cover image for ${title}`}
         onClick={(event) => {
+          if (suppressClickRef.current) {
+            suppressClickRef.current = false;
+            return;
+          }
           // While zoomed the pointer is captured for panning, so every
           // release lands on the overlay — don't treat that as a backdrop
           // click. Close via the ✕ button or Escape instead.
@@ -212,8 +287,8 @@ export function CoverLightbox({
         }}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
-        onPointerUp={endPan}
-        onPointerCancel={endPan}
+        onPointerUp={endPointer}
+        onPointerCancel={endPointer}
         onDoubleClick={handleDoubleClick}
       >
         <div
@@ -281,7 +356,7 @@ export function CoverLightbox({
           </button>
         </div>
         <p className="cover-lightbox__hint" aria-hidden="true">
-          Scroll to zoom · Drag to pan · Double-click toggles
+          Pinch or scroll to zoom · Drag to pan · Double-tap toggles
         </p>
       </div>
     </>
